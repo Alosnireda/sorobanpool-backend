@@ -120,9 +120,15 @@ export async function runKeeper(
   chain: ChainPort,
   actions: readonly KeeperAction[],
   onError: (a: KeeperAction, e: unknown) => void = () => {},
-): Promise<{ ok: number; refused: number; errored: number }> {
-  const r = { ok: 0, refused: 0, errored: 0 };
+  options: { dryRun?: boolean; onDryRun?: (a: KeeperAction) => void } = {},
+): Promise<{ ok: number; refused: number; errored: number; dryRunSkipped: number }> {
+  const r = { ok: 0, refused: 0, errored: 0, dryRunSkipped: 0 };
   for (const a of actions) {
+    if (options.dryRun) {
+      options.onDryRun?.(a);
+      r.dryRunSkipped++;
+      continue;
+    }
     let lastErr: unknown;
     let success = false;
     for (let attempt = 0; attempt <= TRANSIENT_BACKOFF_MS.length; attempt++) {

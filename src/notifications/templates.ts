@@ -113,3 +113,30 @@ export function nextAllowedTime(at: Date): Date {
   d.setUTCHours(6, 0, 0, 0); // 07:00 WAT = 06:00 UTC
   return d;
 }
+
+const GSM7_RE = /^[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\[~\]|€]*$/;
+
+export interface SmsSegmentInfo {
+  encoding: 'GSM-7' | 'UCS-2';
+  segments: number;
+  maxSingle: number;
+  overLimit: boolean;
+}
+
+/** Compute SMS segment count using GSM-7 (160/153) or UCS-2 (70/67) (#284). */
+export function analyzeSmsSegments(text: string, maxSegments = 1): SmsSegmentInfo {
+  const encoding = GSM7_RE.test(text) ? 'GSM-7' : 'UCS-2';
+  const maxSingle = encoding === 'GSM-7' ? 160 : 70;
+  const multiPart = encoding === 'GSM-7' ? 153 : 67;
+  const len = text.length;
+  const segments = len <= maxSingle ? 1 : Math.ceil(len / multiPart);
+  return { encoding, segments, maxSingle, overLimit: segments > maxSegments };
+}
+
+/** Truncate an SMS body without splitting UTF-16 surrogate pairs. */
+export function truncateSmsBody(text: string, maxChars = SMS_MAX): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  if (maxChars <= 3) return chars.slice(0, maxChars).join('');
+  return `${chars.slice(0, maxChars - 3).join('')}...`;
+}

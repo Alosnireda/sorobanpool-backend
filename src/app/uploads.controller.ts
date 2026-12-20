@@ -1,6 +1,6 @@
 import { BadRequestException, Body, ServiceUnavailableException, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
-import { canReadEvidence, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
+import { assertDeclaredUploadSize, canReadEvidence, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, UploadSizeMismatchError, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
 import type { ScanVerdict } from '../evidence/malware-scan.js';
 import { type AuthedUser, CurrentUser, parse, Public } from './http.js';
 import { SERVICES, type Services } from './services.js';
@@ -28,7 +28,7 @@ export class UploadsController {
       if (!(await this.s.prisma.supplierProfile.findUnique({ where: { userId: u.id } }))) throw new ForbiddenException('apply as a supplier before uploading KYB documents');
     }
     const row = await this.s.prisma.evidence.create({
-      data: { ownerId: u.id, poolId: b.poolId ? BigInt(b.poolId) : null, disputeId: b.disputeId ? BigInt(b.disputeId) : null, kind: b.kind, objectKey: '', sha256: '', mime: b.mime },
+      data: { ownerId: u.id, poolId: b.poolId ? BigInt(b.poolId) : null, disputeId: b.disputeId ? BigInt(b.disputeId) : null, kind: b.kind, objectKey: '', sha256: '', mime: b.mime, declaredSize: b.size },
     });
     const objectKey = `${b.kind.toLowerCase()}/${row.id}`;
     await this.s.prisma.evidence.update({ where: { id: row.id }, data: { objectKey } });
@@ -55,12 +55,22 @@ export class UploadsController {
     if (!row) throw new NotFoundException('unknown upload');
     if (row.sha256) throw new BadRequestException({ error: 'ALREADY_UPLOADED', message: 'This upload slot is already used' });
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new BadRequestException('empty body');
+    const isPublic = row.kind === 'PRODUCT';
+    try {
+      assertDeclaredUploadSize(row.declaredSize, bytes.length);
+    } catch (e) {
+      await this.s.store.delete?.(isPublic ? 'public' : 'evidence', p.key).catch(() => undefined);
+      await this.s.prisma.evidence.delete({ where: { id: row.id } }).catch(() => undefined);
+      if (e instanceof UploadSizeMismatchError) {
+        throw new BadRequestException({ error: e.code, message: e.message });
+      }
+      throw e;
+    }
     const problem = validateUpload(row.mime, bytes.length);
     if (problem) throw new BadRequestException({ error: 'UPLOAD_INVALID', message: problem });
     // Nothing is stored until the scanner says clean (#41). A scanner outage fails closed.
     await this.scanOrReject(bytes);
     // Public product photos are re-encoded as small WebP with metadata stripped (no EXIF location).
-    const isPublic = row.kind === 'PRODUCT';
     let stored: Uint8Array = bytes;
     if (isPublic) {
       try {

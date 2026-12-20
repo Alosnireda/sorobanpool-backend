@@ -9,6 +9,23 @@ export const SIGNED_URL_TTL_SECONDS = 300;
 export const KYB_DOCUMENT_KINDS = ['KYB_CAC_CERTIFICATE', 'KYB_PROOF_OF_ADDRESS', 'KYB_DIRECTOR_ID'] as const;
 export const KYB_ALLOWED_MIME = ['application/pdf', 'image/jpeg', 'image/png'] as const;
 
+export class UploadSizeMismatchError extends Error {
+  readonly code = 'UPLOAD_SIZE_MISMATCH' as const;
+  constructor(
+    readonly declaredBytes: number,
+    readonly receivedBytes: number,
+  ) {
+    super(`declared upload size ${declaredBytes} bytes does not match received ${receivedBytes} bytes`);
+    this.name = 'UploadSizeMismatchError';
+  }
+}
+
+export function assertDeclaredUploadSize(declaredBytes: number | null | undefined, receivedBytes: number): void {
+  if (declaredBytes != null && declaredBytes !== receivedBytes) {
+    throw new UploadSizeMismatchError(declaredBytes, receivedBytes);
+  }
+}
+
 export function validateUpload(mime: string, sizeBytes: number): string | null {
   if (!(ALLOWED_MIME as readonly string[]).includes(mime)) return `file type ${mime} is not allowed`;
   if (sizeBytes <= 0 || sizeBytes > MAX_EVIDENCE_BYTES) return `file must be between 1 byte and ${MAX_EVIDENCE_BYTES / 1024 / 1024} MB`;

@@ -1,10 +1,11 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize } from 'node:path';
 
 export interface ObjectStore {
   put(bucket: 'public' | 'evidence', key: string, bytes: Uint8Array): Promise<void>;
   get(bucket: 'public' | 'evidence', key: string): Promise<Buffer | null>;
+  delete?(bucket: 'public' | 'evidence', key: string): Promise<void>;
 }
 
 /** Filesystem store for development and tests. Production uses S3ObjectStore. */
@@ -25,6 +26,13 @@ export class LocalObjectStore implements ObjectStore {
       return await readFile(this.path(bucket, key));
     } catch {
       return null;
+    }
+  }
+  async delete(bucket: 'public' | 'evidence', key: string): Promise<void> {
+    try {
+      await unlink(this.path(bucket, key));
+    } catch {
+      // Ignore missing partial object on cleanup
     }
   }
 }
@@ -59,5 +67,9 @@ export class S3ObjectStore implements ObjectStore {
       if ((e as { name?: string }).name === 'NoSuchKey' || (e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return null;
       throw e;
     }
+  }
+  async delete(bucket: 'public' | 'evidence', key: string): Promise<void> {
+    this.checkKey(key);
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.o.buckets[bucket], Key: key }));
   }
 }

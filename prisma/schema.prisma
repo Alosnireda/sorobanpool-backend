@@ -294,6 +294,18 @@ model Evidence {
   createdAt    DateTime @default(now())
 }
 
+model EvidenceAccessLog {
+  id         String   @id @default(cuid())
+  arbiterId  String
+  evidenceId String
+  disputeId  BigInt?
+  accessedAt DateTime @default(now())
+
+  @@index([evidenceId, accessedAt])
+  @@index([disputeId, accessedAt])
+  @@index([arbiterId, accessedAt])
+}
+
 model Bond {
   supplierAddress String  @id
   total           Decimal @db.Decimal(38, 7)

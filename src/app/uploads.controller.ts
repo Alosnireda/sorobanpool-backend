@@ -129,6 +129,19 @@ export class UploadsController {
     if (!canReadEvidence({ userId: u.id, roles: u.roles, isPoolParticipant, disputeId, assignedArbiterFor: disputeId ?? undefined })) {
       throw new ForbiddenException('not allowed to read this evidence');
     }
+    if (u.roles.includes('ARBITER')) {
+      await this.s.prisma.evidenceAccessLog.create({
+        data: { arbiterId: u.id, evidenceId: ev.id, disputeId },
+      });
+      await this.s.prisma.auditLog.create({
+        data: {
+          actorId: u.id,
+          action: 'evidence.arbiter_view',
+          target: ev.id,
+          data: { arbiterId: u.id, evidenceId: ev.id, disputeId: disputeId?.toString() ?? null },
+        },
+      });
+    }
     return signUrl(this.secret(), 'GET', ev.objectKey, u.id, this.s.now().getTime());
   }
 

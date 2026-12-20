@@ -82,11 +82,24 @@ export class DisputesController {
   }
 
   @Roles('ARBITER') @Get('arbiter/disputes/:id')
-  async arbiterView(@Param('id') id: string) {
+  async arbiterView(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     const d = await this.s.prisma.dispute.findUnique({ where: { id: BigInt(id) } });
     if (!d) throw new NotFoundException('dispute not found');
     const pool = await this.s.prisma.pool.findUnique({ where: { id: d.poolId } });
     const evidence = await this.s.prisma.evidence.findMany({ where: { OR: [{ disputeId: d.id }, { poolId: d.poolId }] }, select: { id: true, kind: true, mime: true, createdAt: true } });
+    if (evidence.length > 0) {
+      await this.s.prisma.evidenceAccessLog.createMany({
+        data: evidence.map((e) => ({ arbiterId: u.id, evidenceId: e.id, disputeId: d.id })),
+      });
+      await this.s.prisma.auditLog.create({
+        data: {
+          actorId: u.id,
+          action: 'evidence.arbiter_view',
+          target: d.id.toString(),
+          data: { arbiterId: u.id, disputeId: d.id.toString(), evidenceIds: evidence.map((e) => e.id) },
+        },
+      });
+    }
     return { dispute: view(d), pool: pool ? { id: pool.id.toString(), state: pool.state, totalUnits: pool.totalUnits, finalUnitPrice: pool.finalUnitPrice?.toString() ?? null } : null, evidence };
   }
 

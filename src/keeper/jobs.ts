@@ -148,3 +148,14 @@ export async function runKeeper(
   }
   return r;
 }
+
+/** Computes a bounded schedule jitter offset in ms up to `maxJitterPct` of `intervalMs` (#274). */
+export function computeScheduleJitterMs(
+  intervalMs: number,
+  maxJitterPct: number,
+  rng: () => number = Math.random,
+): number {
+  if (intervalMs <= 0 || maxJitterPct <= 0) return 0;
+  const maxOffset = Math.floor((intervalMs * Math.min(maxJitterPct, 100)) / 100);
+  return Math.floor(rng() * (maxOffset + 1));
+}

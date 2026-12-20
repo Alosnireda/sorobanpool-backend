@@ -27,12 +27,21 @@ export async function enqueue(db: Pick<PrismaClient, 'notification'>, userId: st
 }
 
 /** Sends due messages. Failures back off exponentially (2^attempts minutes) and end as FAILED after MAX_ATTEMPTS. */
-export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50): Promise<{ sent: number; retried: number; failed: number }> {
+export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50): Promise<{ sent: number; retried: number; failed: number; skipped: number }> {
   const due = await db.notification.findMany({ where: { status: 'PENDING', runAfter: { lte: now } }, orderBy: { runAfter: 'asc' }, take: batch });
-  const r = { sent: 0, retried: 0, failed: 0 };
+  const r = { sent: 0, retried: 0, failed: 0, skipped: 0 };
   for (const n of due) {
     try {
       const user = await db.user.findUniqueOrThrow({ where: { id: n.userId } });
+      const userStatus = (user as { status?: string }).status?.toUpperCase();
+      if (userStatus === 'SUSPENDED' || userStatus === 'DELETED') {
+        await db.notification.update({
+          where: { id: n.id },
+          data: { status: 'SKIPPED', lastError: `skipped:${userStatus.toLowerCase()}` },
+        });
+        r.skipped++;
+        continue;
+      }
       const text = render(n.template as TemplateName, user.language as Lang, n.payload as Record<string, string | number>);
       await sms.send(user.phone, text);
       await db.notification.update({ where: { id: n.id }, data: { status: 'SENT', sentAt: now, attempts: n.attempts + 1, lastError: null } });

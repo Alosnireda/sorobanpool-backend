@@ -128,3 +128,7 @@ These come from `/dev/*` routes, which do not exist in production.
 | `BAD_TX` | 400 | The signed trustline transaction is not the expected one. | Sign the `trustlineXdr` returned by `faucet/start`. |
 | `TRUSTLINE_FAILED` | 400 | The trustline transaction failed on-chain. | Retry the faucet. |
 | `NO_ANCHOR` | 400 | No mock anchor is configured. | Configure the mock anchor. |
+
+## Problem Details (`type` and `instance`)
+
+All error responses include RFC 9457 `type` (`https://sorobanpool.app/errors/<error_code>`) and `instance` (request path or URN) alongside existing `error`, `message`, and `requestId` fields for backwards compatibility.

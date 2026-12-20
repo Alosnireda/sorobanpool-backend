@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BadRequestException, Body, ServiceUnavailableException, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
 import { canReadEvidence, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
@@ -147,5 +148,70 @@ export class UploadsController {
     const bytes = ev ? await this.s.store.get(ev.kind === 'PRODUCT' ? 'public' : 'evidence', p.key) : null;
     if (!ev || !bytes) throw new NotFoundException('file not found');
     return new StreamableFile(bytes, { type: ev.mime });
+  }
+
+  private readonly resumableSessions = new Map<
+    string,
+    { ownerId: string; mime: string; totalSize: number; chunks: Buffer[]; receivedBytes: number }
+  >();
+
+  @Post('uploads/resumable/init')
+  async initResumable(@CurrentUser() u: AuthedUser, @Body() body: unknown) {
+    const b = parse(z.object({ mime: z.string(), size: z.number().int().positive() }), body);
+    const problem = validateUpload(b.mime, b.size);
+    if (problem) throw new BadRequestException({ error: 'UPLOAD_INVALID', message: problem });
+    const uploadId = randomUUID();
+    this.resumableSessions.set(uploadId, {
+      ownerId: u.id,
+      mime: b.mime,
+      totalSize: b.size,
+      chunks: [],
+      receivedBytes: 0,
+    });
+    return { uploadId, offset: 0, totalSize: b.size };
+  }
+
+  @Put('uploads/resumable/:uploadId/chunk') @HttpCode(200)
+  async uploadChunk(
+    @CurrentUser() u: AuthedUser,
+    @Param('uploadId') uploadId: string,
+    @Query('offset') offsetRaw: string,
+    @Body() bytes: Buffer,
+  ) {
+    const session = this.resumableSessions.get(uploadId);
+    if (!session || session.ownerId !== u.id) throw new NotFoundException('upload session not found');
+    const offset = Number(offsetRaw ?? 0);
+    if (!Number.isInteger(offset) || offset !== session.receivedBytes) {
+      throw new BadRequestException({ error: 'OFFSET_MISMATCH', expectedOffset: session.receivedBytes });
+    }
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new BadRequestException('empty chunk');
+    if (session.receivedBytes + bytes.length > session.totalSize) {
+      throw new BadRequestException({ error: 'UPLOAD_SIZE_EXCEEDED' });
+    }
+    session.chunks.push(bytes);
+    session.receivedBytes += bytes.length;
+    return { uploadId, offset: session.receivedBytes, remaining: session.totalSize - session.receivedBytes };
+  }
+
+  @Post('uploads/resumable/:uploadId/complete')
+  async completeResumable(
+    @CurrentUser() u: AuthedUser,
+    @Param('uploadId') uploadId: string,
+    @Body() body: unknown,
+  ) {
+    const session = this.resumableSessions.get(uploadId);
+    if (!session || session.ownerId !== u.id) throw new NotFoundException('upload session not found');
+    if (session.receivedBytes !== session.totalSize) {
+      throw new BadRequestException({ error: 'UPLOAD_INCOMPLETE', offset: session.receivedBytes });
+    }
+    const b = parse(z.object({ sha256: z.string().optional() }), body ?? {});
+    const full = Buffer.concat(session.chunks);
+    await this.scanOrReject(full);
+    const sha = evidenceHash(full);
+    if (b.sha256 && b.sha256 !== sha) {
+      throw new BadRequestException({ error: 'CHECKSUM_MISMATCH', expected: sha });
+    }
+    this.resumableSessions.delete(uploadId);
+    return { uploadId, sha256: sha, size: full.length };
   }
 }

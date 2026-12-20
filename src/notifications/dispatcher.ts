@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { SmsSender } from '../auth/otp.service.js';
 import { callWithPolicy, CircuitBreaker, CircuitOpenError, DEFAULT_BREAKER, PROVIDER_POLICIES, type CallPolicy } from '../common/resilience.js';
 import type { DecodedEvent } from '../indexer/decode.js';
@@ -7,6 +8,40 @@ import { nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } 
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 
 export const MAX_ATTEMPTS = 5;
+export const CRITICAL_NOTIFICATION_CATEGORIES = new Set(['dispute', 'pool_funded', 'security']);
+
+export function signUnsubscribeToken(secret: string, userId: string, category: string): string {
+  if (CRITICAL_NOTIFICATION_CATEGORIES.has(category)) {
+    throw new Error(`Critical notification category "${category}" cannot be unsubscribed`);
+  }
+  const payload = Buffer.from(JSON.stringify({ u: userId, c: category })).toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyUnsubscribeToken(
+  secret: string,
+  token: string,
+): { userId: string; category: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = createHmac('sha256', secret).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      u?: string;
+      c?: string;
+    };
+    if (!parsed.u || !parsed.c || CRITICAL_NOTIFICATION_CATEGORIES.has(parsed.c)) return null;
+    return { userId: parsed.u, category: parsed.c };
+  } catch {
+    return null;
+  }
+}
 
 /** Wraps the SMS adapter with a deadline, bounded retries and a breaker (#177). */
 export class ResilientSmsSender implements SmsSender {

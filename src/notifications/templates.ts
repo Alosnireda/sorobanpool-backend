@@ -78,18 +78,30 @@ const T: Record<TemplateName, Record<Lang, string>> = {
   },
 };
 
-export function render(name: TemplateName, lang: Lang, vars: Record<string, string | number>): string {
+export function render(
+  name: TemplateName,
+  lang: Lang,
+  vars: Record<string, string | number>,
+  version: number = CURRENT_TEMPLATE_VERSION,
+): string {
+  const table = TEMPLATE_VERSIONS[version] ?? T;
   const missing: string[] = [];
-  const out = T[name][lang].replace(/\{(\w+)\}/g, (_, k: string) => {
+  const out = table[name][lang].replace(/\{(\w+)\}/g, (_, k: string) => {
     if (!(k in vars)) missing.push(k);
     return String(vars[k] ?? '');
   });
-  if (missing.length) throw new Error(`template ${name}/${lang} missing variables: ${missing.join(', ')}`);
+  if (missing.length) throw new Error(`template ${name}/${lang}@v${version} missing variables: ${missing.join(', ')}`);
   return out;
 }
 
+export const CURRENT_TEMPLATE_VERSION = 1;
+export const TEMPLATE_VERSIONS: Record<number, Record<TemplateName, Record<Lang, string>>> = {
+  1: T,
+};
+export const currentTemplateVersion = (_name?: TemplateName): number => CURRENT_TEMPLATE_VERSION;
 export const templateNames = Object.keys(T) as TemplateName[];
-export const templateText = (name: TemplateName, lang: Lang): string => T[name][lang];
+export const templateText = (name: TemplateName, lang: Lang, version: number = CURRENT_TEMPLATE_VERSION): string =>
+  (TEMPLATE_VERSIONS[version] ?? T)[name][lang];
 
 /** Templates that are allowed through quiet hours (delivery-day messages). */
 export const QUIET_HOURS_EXEMPT: ReadonlySet<TemplateName> = new Set(['dispatched', 'ready_for_pickup']);

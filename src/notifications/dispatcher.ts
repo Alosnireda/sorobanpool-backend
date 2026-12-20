@@ -2,7 +2,7 @@ import type { SmsSender } from '../auth/otp.service.js';
 import { callWithPolicy, CircuitBreaker, CircuitOpenError, DEFAULT_BREAKER, PROVIDER_POLICIES, type CallPolicy } from '../common/resilience.js';
 import type { DecodedEvent } from '../indexer/decode.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
-import { nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } from './templates.js';
+import { currentTemplateVersion, nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } from './templates.js';
 
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 
@@ -23,7 +23,17 @@ export class ResilientSmsSender implements SmsSender {
 
 /** Queues an SMS. Quiet-hour deferral happens here so a restart never loses or early-sends a message. */
 export async function enqueue(db: Pick<PrismaClient, 'notification'>, userId: string, template: TemplateName, vars: Record<string, string | number>, now: Date): Promise<void> {
-  await db.notification.create({ data: { userId, channel: 'sms', template, payload: vars, status: 'PENDING', runAfter: shouldSendNow(template, now) ? now : nextAllowedTime(now) } });
+  await db.notification.create({
+    data: {
+      userId,
+      channel: 'sms',
+      template,
+      templateVersion: currentTemplateVersion(template),
+      payload: vars,
+      status: 'PENDING',
+      runAfter: shouldSendNow(template, now) ? now : nextAllowedTime(now),
+    },
+  });
 }
 
 /** Sends due messages. Failures back off exponentially (2^attempts minutes) and end as FAILED after MAX_ATTEMPTS. */
@@ -33,7 +43,7 @@ export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50)
   for (const n of due) {
     try {
       const user = await db.user.findUniqueOrThrow({ where: { id: n.userId } });
-      const text = render(n.template as TemplateName, user.language as Lang, n.payload as Record<string, string | number>);
+      const text = render(n.template as TemplateName, user.language as Lang, n.payload as Record<string, string | number>, n.templateVersion ?? undefined);
       await sms.send(user.phone, text);
       await db.notification.update({ where: { id: n.id }, data: { status: 'SENT', sentAt: now, attempts: n.attempts + 1, lastError: null } });
       r.sent++;
@@ -206,7 +216,7 @@ export async function queueConfirmationReminders(
       const claimed = await db.confirmationReminder.createMany({ data: [{ poolId: pool.id, userId: u.id, sentAt: now }], skipDuplicates: true });
       if (claimed.count === 0) continue;
       await db.notification.create({
-        data: { userId: u.id, channel: 'sms', template: 'confirm_window_ending', payload: { product, hours }, status: 'PENDING', runAfter },
+        data: { userId: u.id, channel: 'sms', template: 'confirm_window_ending', templateVersion: currentTemplateVersion('confirm_window_ending'), payload: { product, hours }, status: 'PENDING', runAfter },
       });
       queued++;
     }

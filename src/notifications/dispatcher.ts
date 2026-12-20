@@ -8,6 +8,27 @@ import { nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } 
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 
 export const MAX_ATTEMPTS = 5;
+export type SmsErrorClass = 'permanent' | 'transient';
+
+const PERMANENT_SMS_PATTERNS = [
+  'invalid phone',
+  'unsubscribed',
+  'blacklisted',
+  'blocked',
+  'landline',
+  '21211',
+  '21610',
+];
+
+export const smsFailureMetrics: Record<SmsErrorClass, number> = {
+  permanent: 0,
+  transient: 0,
+};
+
+export function classifySmsError(err: unknown): SmsErrorClass {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return PERMANENT_SMS_PATTERNS.some((p) => msg.includes(p)) ? 'permanent' : 'transient';
+}
 export const CRITICAL_NOTIFICATION_CATEGORIES = new Set(['dispute', 'pool_funded', 'security']);
 
 export function signUnsubscribeToken(secret: string, userId: string, category: string): string {
@@ -76,8 +97,10 @@ export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50)
       // The provider is known to be down: leave this and the rest of the batch pending, without spending attempts,
       // and let a later run pick them up once the breaker half-opens.
       if (e instanceof CircuitOpenError) break;
+      const errClass = classifySmsError(e);
+      smsFailureMetrics[errClass]++;
       const attempts = n.attempts + 1;
-      const dead = attempts >= MAX_ATTEMPTS;
+      const dead = errClass === 'permanent' || attempts >= MAX_ATTEMPTS;
       await db.notification.update({
         where: { id: n.id },
         data: { attempts, lastError: (e as Error).message.slice(0, 300), status: dead ? 'FAILED' : 'PENDING', runAfter: new Date(now.getTime() + 2 ** attempts * 60_000) },

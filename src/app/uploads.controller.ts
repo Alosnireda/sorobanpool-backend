@@ -1,6 +1,6 @@
 import { BadRequestException, Body, ServiceUnavailableException, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
-import { canReadEvidence, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
+import { canReadEvidence, contentAddressedKey, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
 import type { ScanVerdict } from '../evidence/malware-scan.js';
 import { type AuthedUser, CurrentUser, parse, Public } from './http.js';
 import { SERVICES, type Services } from './services.js';
@@ -70,11 +70,15 @@ export class UploadsController {
         throw new BadRequestException({ error: 'IMAGE_INVALID', message: 'That file could not be read as an image' });
       }
     }
-    await this.s.store.put(isPublic ? 'public' : 'evidence', p.key, stored);
-    if (isPublic) await this.storeThumbnails(p.key, stored);
     const sha = evidenceHash(stored);
-    await this.s.prisma.evidence.update({ where: { id: row.id }, data: { sha256: sha, mime: isPublic ? 'image/webp' : row.mime } });
-    return { evidenceId: row.id, sha256: sha };
+    const existing = await this.s.prisma.evidence.findFirst({ where: { sha256: sha, kind: row.kind } });
+    const targetKey = existing ? existing.objectKey : contentAddressedKey(row.kind, sha);
+    if (!existing) {
+      await this.s.store.put(isPublic ? 'public' : 'evidence', targetKey, stored);
+      if (isPublic) await this.storeThumbnails(targetKey, stored);
+    }
+    await this.s.prisma.evidence.update({ where: { id: row.id }, data: { objectKey: targetKey, sha256: sha, mime: isPublic ? 'image/webp' : row.mime } });
+    return { evidenceId: row.id, sha256: sha, deduplicated: Boolean(existing) };
   }
 
   /**

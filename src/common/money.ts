@@ -23,3 +23,15 @@ export function mulDivFloor(a: bigint, b: bigint, c: bigint): bigint {
 
 export const BPS = 10_000n;
 export const bpOf = (amount: bigint, bp: number | bigint): bigint => mulDivFloor(amount, BigInt(bp), BPS);
+
+/**
+ * Rounds a Naira (NGN) amount to 2 decimal places (kobo) using half-up policy.
+ */
+export function roundNaira(amount: number): number {
+  if (!Number.isFinite(amount)) {
+    throw new Error(`invalid NGN amount: ${amount}`);
+  }
+  const sign = amount < 0 ? -1 : 1;
+  const abs = Math.abs(amount);
+  return sign * (Math.floor(abs * 100 + 0.5 + 1e-12) / 100);
+}

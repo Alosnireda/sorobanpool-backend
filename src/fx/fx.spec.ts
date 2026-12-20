@@ -1,4 +1,4 @@
-import { divergenceOf, storedSources } from './fx.js';
+import { assessFxQuoteFreshness, divergenceOf, FX_STALE_ALERT_MS, storedSources } from './fx.js';
 
 describe('FX divergence (#125)', () => {
   it('is the spread between the highest and lowest rate, relative to the lowest', () => {
@@ -30,5 +30,22 @@ describe('stored FX sources (#125)', () => {
   it('tolerates an empty or unexpected value without throwing', () => {
     expect(storedSources(null)).toEqual({ sources: [], divergence: null });
     expect(storedSources({})).toEqual({ sources: [], divergence: null });
+  });
+
+  it('alerts when the newest FX quote exceeds the staleness threshold', () => {
+    const now = new Date('2026-12-20T12:00:00.000Z');
+    const fresh = new Date(now.getTime() - FX_STALE_ALERT_MS);
+    const stale = new Date(now.getTime() - FX_STALE_ALERT_MS - 1);
+
+    expect(assessFxQuoteFreshness(fresh, now)).toEqual({
+      ageMs: FX_STALE_ALERT_MS,
+      stale: false,
+      alert: null,
+    });
+    expect(assessFxQuoteFreshness(stale, now)).toMatchObject({
+      ageMs: FX_STALE_ALERT_MS + 1,
+      stale: true,
+    });
+    expect(assessFxQuoteFreshness(null, now).stale).toBe(true);
   });
 });

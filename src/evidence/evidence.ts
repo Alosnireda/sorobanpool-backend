@@ -64,6 +64,13 @@ export function verifySignedUrl(secret: string, purpose: 'GET' | 'PUT', p: { key
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** Consumes a single-use signed URL token; returns false if already used. */
+export function consumeSingleUseToken(usedTokens: Set<string>, signature: string): boolean {
+  if (!signature || usedTokens.has(signature)) return false;
+  usedTokens.add(signature);
+  return true;
+}
+
 /** Public product images: resize to a low-bandwidth WebP and drop all metadata (EXIF GPS included). */
 export async function toPublicThumbnail(input: Uint8Array, width = 640): Promise<Buffer> {
   return sharp(input).rotate().resize({ width, withoutEnlargement: true }).webp({ quality: 72 }).toBuffer();

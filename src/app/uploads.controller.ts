@@ -1,12 +1,13 @@
 import { BadRequestException, Body, ServiceUnavailableException, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
-import { canReadEvidence, contentAddressedKey, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
+import { canReadEvidence, consumeSingleUseToken, contentAddressedKey, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
 import type { ScanVerdict } from '../evidence/malware-scan.js';
 import { type AuthedUser, CurrentUser, parse, Public } from './http.js';
 import { SERVICES, type Services } from './services.js';
 
 @Controller()
 export class UploadsController {
+  private readonly usedSingleUseTokens = new Set<string>();
   constructor(@Inject(SERVICES) private readonly s: Services) {}
 
   private secret(): string {
@@ -147,9 +148,15 @@ export class UploadsController {
   async file(@Query() q: Record<string, string>) {
     const p = { key: q.key ?? '', u: q.u ?? '', e: Number(q.e), s: q.s ?? '' };
     if (!verifySignedUrl(this.secret(), 'GET', p, this.s.now().getTime())) throw new UnauthorizedException('link is invalid or expired');
+    if (q.singleUse === '1' && !consumeSingleUseToken(this.usedSingleUseTokens, p.s)) {
+      throw new UnauthorizedException('single-use link has already been consumed');
+    }
     const ev = await this.s.prisma.evidence.findFirst({ where: { objectKey: p.key } });
     const bytes = ev ? await this.s.store.get(ev.kind === 'PRODUCT' ? 'public' : 'evidence', p.key) : null;
     if (!ev || !bytes) throw new NotFoundException('file not found');
+    await this.s.prisma.auditLog.create({
+      data: { actorId: p.u, action: 'evidence.downloaded', target: ev.id, data: { objectKey: p.key, singleUse: q.singleUse === '1' } },
+    });
     return new StreamableFile(bytes, { type: ev.mime });
   }
 }

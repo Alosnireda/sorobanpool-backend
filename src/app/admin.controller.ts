@@ -13,6 +13,7 @@ import { KYC_LEVEL } from './kyc.controller.js';
 import { type AuthedUser, CurrentUser, parse, Roles } from './http.js';
 import { prepareAction, walletOf } from './prepare.js';
 import { SERVICES, type Services } from './services.js';
+import { analyzeSmsSegments, render, templateNames, type Lang, type TemplateName } from '../notifications/templates.js';
 
 const roleSchema = z.enum(['Trader', 'Organizer', 'Supplier']);
 
@@ -482,5 +483,25 @@ export class AdminController {
       return row;
     });
     return { status: 'PENDING_APPROVAL', actionId: pending.id, expiresAt };
+  }
+
+  /** Dry-run notification template preview for admins without sending (#283). */
+  @Post('notifications/preview')
+  @HttpCode(200)
+  previewNotification(@Body() body: unknown) {
+    const schema = z.object({
+      template: z.enum(templateNames as [TemplateName, ...TemplateName[]]),
+      lang: z.enum(['EN', 'PCM']).default('EN'),
+      vars: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
+    });
+    const parsed = parse(schema, body);
+    const rendered = render(parsed.template, parsed.lang as Lang, parsed.vars);
+    return {
+      template: parsed.template,
+      lang: parsed.lang,
+      rendered,
+      dryRun: true,
+      sms: analyzeSmsSegments(rendered),
+    };
   }
 }

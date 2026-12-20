@@ -35,6 +35,28 @@ export interface DeprecationOptions {
 
 type HttpEnv = Pick<Env, 'PUBLIC_APP_URL' | 'JSON_BODY_LIMIT' | 'UPLOAD_BODY_LIMIT' | 'COMPRESSION_THRESHOLD_BYTES'>;
 
+export interface HttpTimeoutOptions {
+  headersTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  keepAliveTimeoutMs?: number;
+}
+
+export const DEFAULT_HTTP_TIMEOUTS: Required<HttpTimeoutOptions> = {
+  headersTimeoutMs: 10_000,
+  requestTimeoutMs: 30_000,
+  keepAliveTimeoutMs: 5_000,
+};
+
+/** Applies slowloris and request timeout protections to the underlying HTTP server. */
+export function applyHttpTimeouts(
+  server: { headersTimeout: number; requestTimeout: number; keepAliveTimeout: number },
+  opts: HttpTimeoutOptions = {},
+): void {
+  server.headersTimeout = opts.headersTimeoutMs ?? DEFAULT_HTTP_TIMEOUTS.headersTimeoutMs;
+  server.requestTimeout = opts.requestTimeoutMs ?? DEFAULT_HTTP_TIMEOUTS.requestTimeoutMs;
+  server.keepAliveTimeout = opts.keepAliveTimeoutMs ?? DEFAULT_HTTP_TIMEOUTS.keepAliveTimeoutMs;
+}
+
 /**
  * The HTTP surface shared by `main.ts` and the test harness, so tests exercise the same headers, limits and
  * compression that production serves (#171, #172, #174).
@@ -42,8 +64,12 @@ type HttpEnv = Pick<Env, 'PUBLIC_APP_URL' | 'JSON_BODY_LIMIT' | 'UPLOAD_BODY_LIM
 export function configureHttp(
   app: NestExpressApplication,
   env: HttpEnv,
-  opts: { accessLog?: AccessLogSink; tracer?: Tracer } = {},
+  opts: { accessLog?: AccessLogSink; tracer?: Tracer; timeouts?: HttpTimeoutOptions } = {},
 ): void {
+  const httpServer = (app as unknown as { getHttpServer?: () => { headersTimeout: number; requestTimeout: number; keepAliveTimeout: number } }).getHttpServer?.();
+  if (httpServer) {
+    applyHttpTimeouts(httpServer, opts.timeouts);
+  }
   app.setGlobalPrefix('v1');
   // First, so every request is logged, including ones rejected by body limits, CORS or auth (#147).
   app.use(accessLog(opts.accessLog ?? stdoutSink));

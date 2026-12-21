@@ -4,6 +4,7 @@ import { SERVICES, type Services } from '../app/services.js';
 import { DEFAULT_INDEXER_LAG_ALERT_LEDGERS } from '../config/env.js';
 import { pingRedis } from './redis.js';
 import { databasePoolStats } from '../persistence/prisma-stores.js';
+import { getCachedArtifactsHash, type ArtifactsHashInfo } from '../chain/artifacts-hash.js';
 
 /** Upper bound for each readiness probe, so a hung dependency fails the check instead of hanging the probe. */
 export const READY_CHECK_TIMEOUT_MS = 2_000;
@@ -125,14 +126,14 @@ export class HealthController {
 
   /** Kept for existing probes and dashboards; reports pool exhaustion without changing the liveness response code. */
   @Public() @Get()
-  async check(): Promise<{ status: 'ok' | 'degraded'; role: string; indexer: IndexerHealth; redis: string; databasePool: string }> {
+  async check(): Promise<{ status: 'ok' | 'degraded'; role: string; indexer: IndexerHealth; redis: string; databasePool: string; artifacts: ArtifactsHashInfo }> {
     const [indexer, redis, pool] = await Promise.all([
       indexerSignal(this.deps, this.s.env.INDEXER_LAG_ALERT_LEDGERS),
       within(this.deps.redis(), READY_CHECK_TIMEOUT_MS).then(() => 'ok', reason),
       this.deps.databasePool ? Promise.resolve().then(() => this.deps.databasePool!()) : Promise.resolve(undefined),
     ]);
     const databasePool = !pool ? 'skipped' : pool.waiting > 0 ? `exhausted (${pool.waiting} waiting)` : 'ok';
-    return { status: pool?.waiting ? 'degraded' : 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status, redis, databasePool };
+    return { status: pool?.waiting ? 'degraded' : 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status, redis, databasePool, artifacts: getCachedArtifactsHash() };
   }
 
   /** Liveness: the process is up and serving. Never touches a dependency, so an outage cannot cause restart loops. */

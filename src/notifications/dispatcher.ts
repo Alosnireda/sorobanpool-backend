@@ -4,7 +4,8 @@ import { callWithPolicy, CircuitBreaker, CircuitOpenError, DEFAULT_BREAKER, PROV
 import type { DecodedEvent } from '../indexer/decode.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { currentTemplateVersion, nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } from './templates.js';
-import { type Metrics, recordNotificationDelivery } from '../observability/metrics.js';
+import type { Metrics } from '../observability/metrics.js';
+import { recordNotificationDelivery } from '../observability/notification-metrics.js';
 
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 

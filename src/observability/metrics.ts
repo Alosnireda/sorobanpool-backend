@@ -74,15 +74,9 @@ export function recordDatabasePoolMetrics(metrics: Metrics, pool: DatabasePoolSt
   metrics.setGauge('db_pool_max_connections', {}, pool.max);
 }
 
-/** Increment per-channel, per-template notification delivery counter (#285). */
-export function recordNotificationDelivery(
-  metrics: Metrics | undefined,
-  status: 'sent' | 'retried' | 'failed',
-  channel: string,
-  template: string,
-): void {
-  metrics?.inc('notification_deliveries_total', { channel, template, status });
-}
+// Lives in its own module so the dispatcher can use it without importing this file (and, through it, the
+// health controller and app/http), which would create an import cycle.
+export { recordNotificationDelivery } from './notification-metrics.js';
 
 export const METRICS = Symbol('METRICS');
 

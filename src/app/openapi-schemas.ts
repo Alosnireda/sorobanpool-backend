@@ -145,11 +145,12 @@ export const API_SCHEMAS: Record<string, JsonSchema> = {
         type: 'array',
         items: { type: 'object', properties: { state: { type: 'string' }, lga: { type: 'string' } }, required: ['state'] },
       },
+      startsAt: { type: 'string', format: 'date-time' },
       validUntil: { type: 'string', format: 'date-time' },
       offerHash: { type: ['string', 'null'] },
       status: { type: 'string' },
     },
-    required: ['id', 'supplierId', 'title', 'unitLabel', 'category', 'moq', 'validUntil', 'status'],
+    required: ['id', 'supplierId', 'title', 'unitLabel', 'category', 'moq', 'startsAt', 'validUntil', 'status'],
   },
 };
 

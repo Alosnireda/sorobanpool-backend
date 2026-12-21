@@ -19,7 +19,9 @@ const offerBody = z.object({
   perishable: z.boolean().default(false), images: z.array(z.string().min(1)).max(10),
   tiersNgn: z.array(tierNgn).min(1).max(5), moq: z.number().int().positive(), maxUnits: z.number().int().positive(),
   maxPerMember: z.number().int().positive(), leadTimeHours: z.number().int().positive(),
-  deliveryAreas: z.array(z.object({ state: z.string(), lga: z.string().optional() })).min(1), validUntil: z.coerce.date(),
+  deliveryAreas: z.array(z.object({ state: z.string(), lga: z.string().optional() })).min(1),
+  startsAt: z.string().datetime({ offset: true }).transform((value) => new Date(value)).optional(),
+  validUntil: z.coerce.date(),
 });
 type OfferBody = z.infer<typeof offerBody>;
 
@@ -105,7 +107,7 @@ export class CatalogController {
     const flags = check(b, this.s.now(), { isDraft: true });
     const { branded: _branded, ...rest } = b;
     const offer = await this.s.prisma.offer.create({
-      data: { ...rest, supplierId: u.id, tiersNgn: b.tiersNgn, tiersUsdc: [], fxQuoteId: '', offerHash: '', deliveryAreas: b.deliveryAreas, status: 'DRAFT', priceOutlierFlag: false },
+      data: { ...rest, startsAt: b.startsAt ?? this.s.now(), supplierId: u.id, tiersNgn: b.tiersNgn, tiersUsdc: [], fxQuoteId: '', offerHash: '', deliveryAreas: b.deliveryAreas, status: 'DRAFT', priceOutlierFlag: false },
     });
     
     // Issue #71: Record revision on create
@@ -120,7 +122,7 @@ export class CatalogController {
     if (o.status !== 'DRAFT') throw new BadRequestException({ error: 'NOT_DRAFT', message: 'Only drafts can be edited; publish a new offer instead' });
     const b = parse(offerBody, body);
     // Issue #70: Drafts may have fewer than MIN_PHOTOS images
-    check(b, this.s.now(), { isDraft: true });
+    check({ ...b, startsAt: b.startsAt ?? o.startsAt }, this.s.now(), { isDraft: true });
     const { branded: _branded, ...rest } = b;
     const updatedOffer = await this.s.prisma.offer.update({ where: { id }, data: { ...rest, tiersNgn: b.tiersNgn, deliveryAreas: b.deliveryAreas } });
     
@@ -131,7 +133,7 @@ export class CatalogController {
   }
 
   /** Converts naira tiers to USDC at the current FX quote and fixes the offer hash. Blocked on FX divergence. */
-  private async price(o: { id: string; supplierId: string; title: string; brand: string | null; unitLabel: string; category: string; perishable: boolean; tiersNgn: unknown; moq: number; maxUnits: number; maxPerMember: number; leadTimeHours: number }, validUntil: Date) {
+  private async price(o: { id: string; supplierId: string; title: string; brand: string | null; unitLabel: string; category: string; perishable: boolean; tiersNgn: unknown; moq: number; maxUnits: number; maxPerMember: number; leadTimeHours: number; startsAt: Date }, validUntil: Date) {
     const supplier = await this.s.prisma.supplierProfile.findUnique({ where: { userId: o.supplierId } });
     if (supplier?.kybStatus !== 'APPROVED') throw new ForbiddenException({ error: 'KYB_REQUIRED', message: 'Only verified suppliers can publish offers' });
     const supplierAddress = await this.supplierWallet(o.supplierId);
@@ -147,6 +149,7 @@ export class CatalogController {
     const hash = offerHash({
       supplierAddress, title: o.title, brand: o.brand ?? undefined, unitLabel: o.unitLabel, category: o.category, perishable: o.perishable,
       tiers, moq: o.moq, maxUnits: o.maxUnits, maxPerMember: o.maxPerMember, leadTimeHours: o.leadTimeHours, validUntil,
+      startsAt: o.startsAt,
     });
     return { tiersUsdc: tiersUsdcToJson(tiers), fxQuoteId: fx.id, offerHash: hash, rate: quote.rate };
   }
@@ -184,7 +187,7 @@ export class CatalogController {
     
     // Issue #65: Compute category median and check for price outliers
     const liveOffers = await this.s.prisma.offer.findMany({
-      where: { status: 'LIVE', category: o.category, validUntil: { gt: this.s.now() } },
+      where: { status: 'LIVE', category: o.category, startsAt: { lte: this.s.now() }, validUntil: { gt: this.s.now() } },
       select: { category: true, tiersNgn: true },
     });
     
@@ -227,7 +230,8 @@ export class CatalogController {
     if (o.status === 'TAKEN_DOWN' || o.status === 'DRAFT') throw new BadRequestException({ error: 'BAD_STATE', message: 'Publish the draft or contact support' });
     const { validUntil } = parse(z.object({ validUntil: z.coerce.date() }), body);
     // Issue #69: Enforce MAX_VALIDITY_DAYS on refresh
-    const days = (validUntil.getTime() - this.s.now().getTime()) / 86_400_000;
+    const effectiveStart = Math.max(this.s.now().getTime(), o.startsAt.getTime());
+    const days = (validUntil.getTime() - effectiveStart) / 86_400_000;
     if (days <= 0 || days > 14) throw new BadRequestException({ error: 'BAD_VALIDITY', message: 'validUntil must be within 14 days' });
     const p = await this.price(o, validUntil);
     await this.s.prisma.offer.update({ where: { id }, data: { tiersUsdc: p.tiersUsdc, fxQuoteId: p.fxQuoteId, offerHash: p.offerHash, validUntil, status: 'LIVE' } });
@@ -258,7 +262,7 @@ export class CatalogController {
       cursor: z.string().optional(),
     }), q ?? {});
     
-    const where: Prisma.OfferWhereInput = { status: 'LIVE', validUntil: { gt: now } };
+    const where: Prisma.OfferWhereInput = { status: 'LIVE', startsAt: { lte: now }, validUntil: { gt: now } };
     if (query.category) where.category = query.category;
     if (query.q) where.title = { contains: query.q, mode: 'insensitive' };
     
@@ -299,7 +303,7 @@ export class CatalogController {
   @Public() @Get('offers/:id') @Header('Cache-Control', CACHE_CONTROL.catalog)
   async one(@Param('id') id: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const o = await this.s.prisma.offer.findUnique({ where: { id } });
-    if (!o || o.status === 'DRAFT') throw new NotFoundException('offer not found');
+    if (!o || o.status === 'DRAFT' || o.startsAt > this.s.now()) throw new NotFoundException('offer not found');
     const result = publicOffer(o);
     
     // Issue #68: ETag support for conditional GET
@@ -353,6 +357,6 @@ export function publicOffer(o: Prisma.OfferGetPayload<object>) {
     id: o.id, supplierId: o.supplierId, title: o.title, brand: o.brand, description: o.description, unitLabel: o.unitLabel,
     category: o.category, perishable: o.perishable, images: o.images.map(imageRef), tiersNgn: o.tiersNgn, tiersUsdc: o.tiersUsdc, moq: o.moq,
     maxUnits: o.maxUnits, maxPerMember: o.maxPerMember, leadTimeHours: o.leadTimeHours, deliveryAreas: o.deliveryAreas,
-    validUntil: o.validUntil, offerHash: o.offerHash, status: o.status,
+    startsAt: o.startsAt, validUntil: o.validUntil, offerHash: o.offerHash, status: o.status,
   };
 }

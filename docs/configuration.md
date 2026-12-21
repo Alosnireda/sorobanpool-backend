@@ -84,7 +84,9 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `ATTESTOR_SPIKE_MULTIPLE` | `3` | no | all | Spike alert when today's registry.attest count exceeds this multiple of the trailing 7-day daily average (and at least 10). |
 | `INDEXER_START_LEDGER` | optional | no | indexer | First ledger for a fresh indexer; unset starts near the oldest retained ledger (runbook: indexer-backfill). |
 | `INDEXER_LAG_ALERT_LEDGERS` | `20` | no | api,indexer | Ledgers behind the RPC tip at which indexer_lag_ledgers is degraded in /health and the alert fires (default 20). |
-| `INDEXER_BATCH_LEDGERS` | `1000` | no | indexer | Maximum ledgers scanned by one poll; bounds RPC and memory use per tick (default 1000). |
+| `INDEXER_BATCH_LEDGERS` | `1000` | no | indexer | Maximum ledgers scanned by one adaptive poll; bounds RPC and memory use per tick (default 1000). |
+| `INDEXER_BATCH_MIN_LEDGERS` | `100` | no | indexer | Minimum ledger range for adaptive indexer polling (default 100). |
+| `INDEXER_BATCH_TARGET_MS` | `5000` | no | indexer | RPC response time above which the indexer shrinks its batch (default 5000 ms). |
 | `INDEXER_EVENT_PAGE_SIZE` | `200` | no | indexer | Events fetched per getEvents page, at most 200 (the RPC limit). |
 | `INDEXER_EVENT_MAX_PAGES` | `50` | no | indexer | Hard cap on pages per getEvents call; a full page set stops the poll rather than growing without bound. |
 | `INDEXER_RETRIES` | `3` | no | indexer | Extra attempts after a failed RPC call, with exponential backoff. |

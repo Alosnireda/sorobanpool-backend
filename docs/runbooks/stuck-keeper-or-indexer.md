@@ -43,6 +43,7 @@ Indexer symptoms:
 | --- | --- | --- |
 | `GET /health` → `indexer: degraded`; `/health/ready` 503 naming `indexer` | health endpoints | lag over `INDEXER_LAG_ALERT_LEDGERS` (default 20), or behind the retention window |
 | `indexer_lag_ledgers` rising across successive scrapes | `/v1/metrics` | the cursor is not keeping up with the tip — the most reliable "is it stuck" signal (it is recomputed from `getLatestLedger()` and the cursor at scrape time) |
+| `indexer_batch_ledgers` | `/v1/metrics` | the next poll's adaptive ledger range; it grows after fast RPC responses and shrinks after slow or failed responses |
 | `[indexer] ALERT lag=<n> ledgers` on every tick, with `n` shrinking | logs | catching up after downtime — **not stuck**; leave it |
 | `[indexer] progress <from>..<to> processed=<n> lag=<n>` every `INDEXER_PROGRESS_LOG_LEDGERS` (1000) | logs | the backlog is visibly draining |
 | `[indexer] <name> failed (...); retry <n> in <ms>ms` then `[indexer] <message>` | logs | an RPC call is failing; after a spent retry budget the tick throws (see `INDEXER_RETRIES`) |
@@ -51,9 +52,10 @@ Indexer symptoms:
 | `getEvents page limit ... reached ...; narrow INDEXER_BATCH_LEDGERS` | logs | one ledger range returned more pages than `INDEXER_EVENT_MAX_PAGES`; the tick fails instead of skipping events — tune the batch/page settings |
 | no `[indexer]` lines **and** `indexer_lag_ledgers` climbing | logs + metrics | the loop is dead or frozen — restart (below) |
 
-Note two traps when reading the cursor table: `IndexerCursor.updatedAt` only moves when the cursor actually advances, so
-it is stale while the indexer is caught up and healthy; and the `[indexer] ALERT` line is printed by the runner *after* a
-successful tick, so a failing or dead indexer shows retry/error lines or nothing at all, never the lag alert.
+`IndexerCursor.updatedAt` is the latest successful poll time, even if the cursor is already caught up. Compare
+`lastLedger` with the RPC tip (or use `GET /admin/indexer`) to see whether indexing is progressing. The `[indexer] ALERT`
+line is printed by the runner *after* a successful tick, so a failing or dead indexer shows retry/error lines or nothing
+at all, never the lag alert.
 
 Keeper symptoms. The `keeper` job recomputes every due action from the database every tick and the contract re-checks
 each condition, so a missing action shows up as a pool that stays in a state past its deadline:

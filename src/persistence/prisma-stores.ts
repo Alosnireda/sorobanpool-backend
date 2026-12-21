@@ -237,8 +237,16 @@ export class PrismaCursorStore implements CursorStore {
   async get(): Promise<number | undefined> {
     return (await this.db.indexerCursor.findUnique({ where: { id: this.id } }))?.lastLedger;
   }
-  async set(ledger: number): Promise<void> {
-    await this.db.indexerCursor.upsert({ where: { id: this.id }, create: { id: this.id, lastLedger: ledger }, update: { lastLedger: ledger } });
+  async set(ledger: number, batchSize?: number): Promise<void> {
+    const lastSuccessfulRun = new Date();
+    await this.db.indexerCursor.upsert({
+      where: { id: this.id },
+      create: { id: this.id, lastLedger: ledger, ...(batchSize === undefined ? {} : { batchSize }), lastSuccessfulRun },
+      update: { lastLedger: ledger, ...(batchSize === undefined ? {} : { batchSize }), lastSuccessfulRun },
+    });
+  }
+  async setBatchSize(batchSize: number): Promise<void> {
+    await this.db.$executeRaw`UPDATE "IndexerCursor" SET "batchSize" = ${batchSize} WHERE "id" = ${this.id}`;
   }
 }
 

@@ -13,6 +13,7 @@ export interface OfferTerms {
   maxUnits: number;
   maxPerMember: number;
   leadTimeHours: number;
+  startsAt?: Date;
   validUntil: Date;
 }
 

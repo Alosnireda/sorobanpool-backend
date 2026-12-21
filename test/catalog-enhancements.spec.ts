@@ -145,6 +145,61 @@ describe('Issue #69: Enforce 14-day maximum validity', () => {
   });
 });
 
+describe('Issue #244: Scheduled offers', () => {
+  it('stores the scheduled time in UTC and hides an offer from public list and detail until it starts', async () => {
+    const supplier = await approvedSupplier();
+    const image1 = await uploadProductImage(supplier.token);
+    const image2 = await uploadProductImage(supplier.token);
+    const originalNow = h.s.now;
+    const now = new Date();
+    const expectedStart = new Date(now.getTime() + 2 * 86_400_000);
+    const startsAtWithOffset = new Date(expectedStart.getTime() + 2 * 60_000).toISOString().replace('Z', '+00:02');
+    h.s.now = () => now;
+    try {
+      const body = {
+        ...offerBody([image1, image2]),
+        startsAt: startsAtWithOffset,
+        validUntil: new Date(expectedStart.getTime() + 7 * 86_400_000).toISOString(),
+      };
+      const draft = await h.http().post('/v1/offers').set(auth(supplier.token)).send(body).expect(201);
+      await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(supplier.token)).expect(200);
+      const stored = await h.db.prisma.offer.findUniqueOrThrow({ where: { id: draft.body.id } });
+      expect(stored.startsAt.toISOString()).toBe(expectedStart.toISOString());
+
+      const listing = await h.http().get('/v1/offers').expect(200);
+      expect(listing.body.some((offer: { id: string }) => offer.id === draft.body.id)).toBe(false);
+      await h.http().get(`/v1/offers/${draft.body.id}`).expect(404);
+
+      h.s.now = () => new Date(expectedStart.getTime() + 1);
+      const visibleList = await h.http().get('/v1/offers').expect(200);
+      expect(visibleList.body.find((offer: { id: string }) => offer.id === draft.body.id)?.startsAt).toBe(expectedStart.toISOString());
+      const visibleDetail = await h.http().get(`/v1/offers/${draft.body.id}`).expect(200);
+      expect(visibleDetail.body.startsAt).toBe(expectedStart.toISOString());
+    } finally {
+      h.s.now = originalNow;
+    }
+  });
+
+  it('rejects a startsAt value without an explicit timezone', async () => {
+    const supplier = await approvedSupplier();
+    await h.http().post('/v1/offers').set(auth(supplier.token)).send({
+      ...offerBody([]),
+      startsAt: '2026-12-31T12:00:00',
+    }).expect(400);
+  });
+
+  it('uses the existing immediate start when startsAt is omitted', async () => {
+    const supplier = await approvedSupplier();
+    const image1 = await uploadProductImage(supplier.token);
+    const image2 = await uploadProductImage(supplier.token);
+    const beforeCreate = new Date();
+    const draft = await h.http().post('/v1/offers').set(auth(supplier.token)).send(offerBody([image1, image2])).expect(201);
+    const stored = await h.db.prisma.offer.findUniqueOrThrow({ where: { id: draft.body.id } });
+    expect(stored.startsAt.getTime()).toBeGreaterThanOrEqual(beforeCreate.getTime());
+    expect(stored.startsAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+});
+
 describe('Issue #68: ETag and conditional GET', () => {
   it('returns ETag header on GET /offers', async () => {
     const response = await h.http().get('/v1/offers').expect(200);

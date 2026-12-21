@@ -258,6 +258,21 @@ export class AdminController {
     return offers;
   }
 
+  /** Current indexer position and the latest successful cursor update (#258). */
+  @Roles('ADMIN') @Get('admin/indexer')
+  async indexerStatus() {
+    const [tip, cursor] = await Promise.all([
+      this.s.chain.latestLedger(),
+      this.s.prisma.indexerCursor.findUnique({ where: { id: 'main' }, select: { lastLedger: true, updatedAt: true, lastSuccessfulRun: true } }),
+    ]);
+    return {
+      cursor: cursor?.lastLedger ?? null,
+      tip,
+      lag: cursor ? Math.max(0, tip - cursor.lastLedger) : null,
+      lastSuccessfulRun: cursor ? (cursor.lastSuccessfulRun ?? cursor.updatedAt).toISOString() : null,
+    };
+  }
+
   @Roles('ADMIN') @Post('admin/offers/:id/takedown') @HttpCode(200)
   async takedown(@CurrentUser() admin: AuthedUser, @Param('id') id: string, @Body() body: unknown) {
     const b = parse(z.object({ reason: z.string().min(1).max(200).optional() }), body ?? {});

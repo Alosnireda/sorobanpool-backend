@@ -427,9 +427,10 @@ model ConfirmationReminder {
 
 /// Daily fee-sponsorship counters per user (relayer caps).
 model SponsorUsage {
-  userId String
-  day    String
-  count  Int    @default(0)
+  userId       String
+  day          String
+  count        Int    @default(0)
+  stroopsSpent BigInt @default(0)
 
   @@id([userId, day])
 }

@@ -38,3 +38,43 @@ export function runwayDays(balanceStroops: bigint, avgDailySpendStroops: bigint)
   if (avgDailySpendStroops <= 0n) return Number.POSITIVE_INFINITY;
   return Number(balanceStroops / avgDailySpendStroops);
 }
+
+export interface DynamicFeeConfig {
+  multiplier: number;
+  ceilingStroops: bigint;
+  staticFallbackStroops: bigint;
+  cacheTtlMs: number;
+}
+
+export const DEFAULT_DYNAMIC_FEE_CONFIG: DynamicFeeConfig = {
+  multiplier: Number(process.env.FEE_BUMP_MULTIPLIER ?? 1.25),
+  ceilingStroops: BigInt(process.env.FEE_BUMP_CEILING_STROOPS ?? '100000'),
+  staticFallbackStroops: BigInt(process.env.FEE_BUMP_FALLBACK_STROOPS ?? '1000'),
+  cacheTtlMs: 30_000,
+};
+
+export class DynamicFeeEstimator {
+  private cachedFee: bigint | null = null;
+  private cachedAtMs = 0;
+
+  constructor(private readonly config: DynamicFeeConfig = DEFAULT_DYNAMIC_FEE_CONFIG) {}
+
+  async getBaseFee(
+    fetchFeeStroops: () => Promise<bigint>,
+    nowMs = Date.now(),
+  ): Promise<string> {
+    if (this.cachedFee !== null && nowMs - this.cachedAtMs < this.config.cacheTtlMs) {
+      return this.cachedFee.toString();
+    }
+    try {
+      const networkFee = await fetchFeeStroops();
+      const scaled = BigInt(Math.ceil(Number(networkFee) * this.config.multiplier));
+      const bounded = scaled > this.config.ceilingStroops ? this.config.ceilingStroops : scaled;
+      this.cachedFee = bounded > 0n ? bounded : this.config.staticFallbackStroops;
+      this.cachedAtMs = nowMs;
+      return this.cachedFee.toString();
+    } catch {
+      return this.config.staticFallbackStroops.toString();
+    }
+  }
+}

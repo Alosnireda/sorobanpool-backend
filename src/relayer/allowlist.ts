@@ -1,3 +1,5 @@
+import { recordSponsorshipRejection } from '../observability/sponsorship-metrics.js';
+
 /** Contract functions the relayer will sponsor fees for. Anything else is refused before simulation. */
 export const SPONSORED_FUNCTIONS: Record<string, readonly string[]> = {
   registry: ['register'],
@@ -17,11 +19,24 @@ export const NEVER_SPONSORED = ['upgrade', 'set_params', 'set_address', 'attest'
 export const ADMIN_REGISTRY_FUNCTIONS: readonly string[] = ['suspend', 'unsuspend', 'revoke'];
 
 export const DEFAULT_DAILY_CAP = 50;
+export const DEFAULT_USER_DAILY_BUDGET_STROOPS = 1_000_000n;
 
 export class SponsorshipError extends Error {
-  constructor(public readonly code: 'NOT_ALLOWED' | 'CAP_REACHED' | 'UNKNOWN_CONTRACT' | 'UNEXPECTED_OPERATIONS', message: string) {
+  constructor(
+    public readonly code:
+      | 'NOT_ALLOWED'
+      | 'CAP_REACHED'
+      | 'USER_BUDGET_EXCEEDED'
+      | 'UNKNOWN_CONTRACT'
+      | 'UNEXPECTED_OPERATIONS',
+    message: string,
+  ) {
     super(message);
   }
+}
+
+export interface BudgetStore {
+  addSpend(userId: string, day: string, stroops: bigint): Promise<bigint>;
 }
 
 export interface UsageStore {
@@ -44,12 +59,18 @@ export class SponsorshipPolicy {
     private readonly now: () => Date = () => new Date(),
     /** Optional per-function overrides; takes precedence over `dailyCap`. */
     private readonly capOverrides: FunctionCapOverrides = {},
+    private readonly userDailyBudgetStroops: bigint = DEFAULT_USER_DAILY_BUDGET_STROOPS,
+    private readonly budgetStore?: BudgetStore,
   ) {}
 
   check(contractId: string, fn: string): void {
     const name = this.contractNames.get(contractId);
-    if (!name) throw new SponsorshipError('UNKNOWN_CONTRACT', `contract ${contractId} is not part of this deployment`);
+    if (!name) {
+      recordSponsorshipRejection('UNKNOWN_CONTRACT');
+      throw new SponsorshipError('UNKNOWN_CONTRACT', `contract ${contractId} is not part of this deployment`);
+    }
     if (NEVER_SPONSORED.includes(fn) || !SPONSORED_FUNCTIONS[name]?.includes(fn)) {
+      recordSponsorshipRejection('NOT_ALLOWED');
       throw new SponsorshipError('NOT_ALLOWED', `${name}.${fn} is not sponsored`);
     }
   }
@@ -70,6 +91,17 @@ export class SponsorshipPolicy {
     await this.consumeDailyAllowance(userId, name, fn);
   }
 
+  async authorizeWithBudget(userId: string, contractId: string, fn: string, estimatedStroops: bigint): Promise<void> {
+    await this.authorize(userId, contractId, fn);
+    if (!this.budgetStore) return;
+    const day = this.now().toISOString().slice(0, 10);
+    const total = await this.budgetStore.addSpend(userId, day, estimatedStroops);
+    if (total > this.userDailyBudgetStroops) {
+      recordSponsorshipRejection('USER_BUDGET_EXCEEDED');
+      throw new SponsorshipError('USER_BUDGET_EXCEEDED', 'Daily per-user sponsorship stroop budget exceeded');
+    }
+  }
+
   private async consumeDailyAllowance(userId: string, contractName?: string, fn?: string): Promise<void> {
     const fnKey = contractName && fn ? `${contractName}.${fn}` : undefined;
     const override = fnKey === undefined ? undefined : this.capOverrides[fnKey];
@@ -78,7 +110,10 @@ export class SponsorshipPolicy {
     // Use a compound user key only for configured per-function caps; otherwise keep one counter per user per day.
     const trackingUserId = override === undefined ? userId : `${userId}:${fnKey}`;
     const n = await this.usage.increment(trackingUserId, day);
-    if (n > cap) throw new SponsorshipError('CAP_REACHED', 'Daily free-transaction limit reached');
+    if (n > cap) {
+      recordSponsorshipRejection('CAP_REACHED');
+      throw new SponsorshipError('CAP_REACHED', 'Daily free-transaction limit reached');
+    }
   }
 }
 

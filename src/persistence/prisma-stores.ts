@@ -328,7 +328,9 @@ export class PrismaReadStore implements ReadStore {
     // First sighting: link the off-chain hub details recorded when the pool was prepared.
     const pending = await this.db.pendingPool.findUnique({ where: { hubHash: r.hubHash } });
     const price = pending ? await this.currentPrice(pending.offerId, r) : '0';
-    const offer = pending ? await this.db.offer.findUnique({ where: { id: pending.offerId }, select: { category: true, deliveryAreas: true } }) : undefined;
+    // Issue #242: snapshot the offer's commercial terms and revision id at pool creation so later edits never alter running pools.
+    const offer = pending ? await this.db.offer.findUnique({ where: { id: pending.offerId }, select: { category: true, deliveryAreas: true, tiersNgn: true, tiersUsdc: true, moq: true, maxUnits: true, maxPerMember: true, leadTimeHours: true } }) : undefined;
+    const revision = pending ? await this.db.offerRevision.findFirst({ where: { offerId: pending.offerId }, orderBy: { createdAt: 'desc' }, select: { id: true } }) : undefined;
     const areas = Array.isArray(offer?.deliveryAreas) ? offer.deliveryAreas as { state?: string; lga?: string }[] : [];
     const area = areas[0];
     await this.db.pool.create({
@@ -339,6 +341,14 @@ export class PrismaReadStore implements ReadStore {
         fillDeadline: pending?.fillDeadline ?? new Date(0), shareSlug: pending?.shareSlug ?? `p${r.id}`,
         category: offer?.category ?? null, deliveryState: area?.state ?? null, deliveryLga: area?.lga ?? null,
         cluster: pending?.cluster ?? null,
+        tiersNgn: (offer?.tiersNgn ?? []) as Prisma.InputJsonValue,
+        tiersUsdc: (offer?.tiersUsdc ?? []) as Prisma.InputJsonValue,
+        moq: offer?.moq ?? 0,
+        maxUnits: offer?.maxUnits ?? 0,
+        maxPerMember: offer?.maxPerMember ?? 0,
+        leadTimeHours: offer?.leadTimeHours ?? 0,
+        deliveryTerms: (offer?.deliveryAreas ?? {}) as Prisma.InputJsonValue,
+        offerRevisionId: revision?.id ?? null,
         currentUnitPrice: price, ...data,
       },
     });

@@ -73,6 +73,39 @@ describe('projection into Postgres', () => {
     expect(c.paid.toString()).toBe('150');
   });
 
+  it('snapshots the offer terms and revision onto a new pool (#242)', async () => {
+    await t.prisma.offer.create({
+      data: {
+        id: 'offer-snap', supplierId: 's', title: 'Snapped Rice', description: 'd', unitLabel: '50kg', category: 'rice', images: ['a', 'b'],
+        tiersNgn: [{ minUnits: 100, priceNgn: '5000' }],
+        tiersUsdc: [{ minUnits: 100, unitPrice: '10000000' }, { minUnits: 200, unitPrice: '9000000' }],
+        fxQuoteId: 'q', moq: 100, maxUnits: 500, maxPerMember: 100, leadTimeHours: 48,
+        deliveryAreas: [{ state: 'Lagos', lga: 'Ikeja' }],
+        validUntil: new Date(), offerHash: '07'.repeat(32), status: 'LIVE',
+      },
+    });
+    const rev = await t.prisma.offerRevision.create({ data: { offerId: 'offer-snap', actorId: 's', action: 'PUBLISH', snapshot: {} } });
+    const hubHash = '05'.repeat(32);
+    await t.prisma.pendingPool.create({
+      data: {
+        hubHash, offerId: 'offer-snap', organizerAddress: organizer, hubAddress: 'Gate B', hubContact: '0803',
+        pickupWindow: { from: 'Mon' }, fillDeadline: new Date('2026-10-09T10:00:00Z'), shareSlug: 'snap-rice',
+      },
+    });
+    const proj = new Projector(new PrismaReadStore(t.prisma));
+    const id = u64(9007199254740995n);
+    await proj.apply(decodeEvent(raw('group_buy', 'pool_new', id, tup(a(organizer), a(supplier), bytes(7), bytes(5)), 10)));
+    const pool = await t.prisma.pool.findUniqueOrThrow({ where: { id } });
+    expect(pool.offerRevisionId).toBe(rev.id);
+    expect(pool.moq).toBe(100);
+    expect(pool.maxUnits).toBe(500);
+    expect(pool.maxPerMember).toBe(100);
+    expect(pool.leadTimeHours).toBe(48);
+    expect(pool.tiersUsdc).toEqual([{ minUnits: 100, unitPrice: '10000000' }, { minUnits: 200, unitPrice: '9000000' }]);
+    expect(pool.tiersNgn).toEqual([{ minUnits: 100, priceNgn: '5000' }]);
+    expect(pool.deliveryTerms).toEqual([{ state: 'Lagos', lga: 'Ikeja' }]);
+  });
+
   it('is idempotent across replays and records each event once', async () => {
     const proj = new Projector(new PrismaReadStore(t.prisma));
     const ev = raw('group_buy', 'committed', u64(9007199254740993n), tup(a(m1), u32(1), i128(10_000_000n)), 20);

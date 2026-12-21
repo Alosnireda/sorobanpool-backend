@@ -20,6 +20,7 @@ enum OfferStatus {
   LIVE
   EXPIRED
   TAKEN_DOWN
+  ARCHIVED
 }
 
 model User {
@@ -153,6 +154,7 @@ model Offer {
   validUntil       DateTime
   offerHash        String
   status           OfferStatus @default(DRAFT)
+  archivedAt       DateTime?
   priceOutlierFlag Boolean     @default(false)
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
@@ -219,6 +221,15 @@ model Pool {
   deliveryState   String?
   deliveryLga     String?
   cluster         String?
+  /// Issue #242: snapshot of the offer's commercial terms captured at pool creation, so edits to the offer never alter running pools.
+  tiersNgn         Json?
+  tiersUsdc        Json?
+  moq              Int      @default(0)
+  maxUnits         Int      @default(0)
+  maxPerMember     Int      @default(0)
+  leadTimeHours    Int      @default(0)
+  deliveryTerms    Json?
+  offerRevisionId  String?
 
   @@index([state, fillDeadline])
   @@index([state, id])

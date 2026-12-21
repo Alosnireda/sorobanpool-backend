@@ -3,6 +3,9 @@ import type { Tier } from '../pools/pricing.js';
 export const MAX_TIERS = 5;
 export const MAX_VALIDITY_DAYS = 14;
 export const MIN_PHOTOS = 2;
+export const MAX_IMAGES = 10;
+/** Total bytes allowed for an offer's images; configurable ops limit to stop image hoarding. */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** Prices more than this multiple away from the category median are flagged for human review. */
 export const PRICE_OUTLIER_FACTOR = 3;
 
@@ -111,6 +114,11 @@ export function validateOffer(
   // Issue #70: Require at least MIN_PHOTOS images on publish (drafts may have fewer)
   if (!options?.isDraft && draft.images.length < MIN_PHOTOS) {
     errors.push(`at least ${MIN_PHOTOS} photos are required`);
+  }
+
+  // Issue #245: Cap the number of images per offer (drafts and publishes alike)
+  if (draft.images.length > MAX_IMAGES) {
+    errors.push(`at most ${MAX_IMAGES} images are allowed per offer`);
   }
   
   if (!draft.unitLabel.trim()) errors.push('unit label is required (e.g. "50kg bag")');

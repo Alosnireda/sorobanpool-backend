@@ -123,6 +123,10 @@ curl -s -X POST $API/offers/$OFFER_ID/publish -H "authorization: Bearer $SUPPLIE
 Publishing converts the naira tiers to USDC at the current rate; it refuses with `FX_DIVERGENCE` while the rate
 sources disagree.
 
+Image limits (#245): an offer may carry at most `MAX_IMAGES` photos and their combined `declaredSize` must stay
+under `MAX_IMAGE_BYTES` (both configured in `src/catalog/offer-validation.ts`). Exceeding either limit refuses
+publish with a typed `IMAGE_SIZE_LIMIT` / `OFFER_INVALID` error.
+
 ## 4. Prepare a pool (organizer)
 
 An admin grants ORGANIZER with `POST /admin/users/:userId/roles {"role":"ORGANIZER"}`.

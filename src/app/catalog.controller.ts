@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Header,
 import { z } from 'zod';
 import { type Prisma } from '../generated/prisma/client.js';
 import { offerHash } from '../catalog/offer.js';
-import { validateOffer, computeCategoryMedians, isPriceOutlier, CATEGORIES } from '../catalog/offer-validation.js';
+import { validateOffer, computeCategoryMedians, isPriceOutlier, CATEGORIES, MAX_IMAGES, MAX_IMAGE_BYTES } from '../catalog/offer-validation.js';
 import { combineQuotes, convertTiers, FxDivergenceError } from '../fx/fx.js';
 import type { Tier } from '../pools/pricing.js';
 import { type AuthedUser, CurrentUser, parse, Public, Roles } from './http.js';
@@ -16,7 +16,7 @@ const tierNgn = z.object({ minUnits: z.number().int().positive(), priceNgn: z.st
 const offerBody = z.object({
   title: z.string().min(3).max(120), brand: z.string().max(80).optional(), branded: z.boolean().default(false),
   description: z.string().min(3).max(2000), unitLabel: z.string().min(1).max(60), category: z.string().min(1).max(20),
-  perishable: z.boolean().default(false), images: z.array(z.string().min(1)).max(10),
+  perishable: z.boolean().default(false), images: z.array(z.string().min(1)).max(MAX_IMAGES),
   tiersNgn: z.array(tierNgn).min(1).max(5), moq: z.number().int().positive(), maxUnits: z.number().int().positive(),
   maxPerMember: z.number().int().positive(), leadTimeHours: z.number().int().positive(),
   deliveryAreas: z.array(z.object({ state: z.string(), lga: z.string().optional() })).min(1),
@@ -64,7 +64,7 @@ async function createOfferRevision(
   prisma: PrismaClient,
   offerId: string,
   actorId: string,
-  action: 'CREATE' | 'UPDATE' | 'PUBLISH',
+  action: 'CREATE' | 'UPDATE' | 'PUBLISH' | 'ARCHIVE' | 'UNARCHIVE',
   snapshot: Prisma.InputJsonValue
 ): Promise<void> {
   await prisma.offerRevision.create({
@@ -168,6 +168,7 @@ export class CatalogController {
     }
     
     // Issue #70: Check that all image keys exist and are owned by the supplier
+    let totalImageBytes = 0n;
     for (const imageKey of o.images) {
       const evidence = await this.s.prisma.evidence.findFirst({
         where: { 
@@ -183,6 +184,15 @@ export class CatalogController {
           message: `Image "${imageKey}" does not exist or is not owned by you` 
         });
       }
+      if (evidence.declaredSize) totalImageBytes += BigInt(evidence.declaredSize);
+    }
+
+    // Issue #245: Reject offers whose total image bytes exceed the configurable limit
+    if (totalImageBytes > BigInt(MAX_IMAGE_BYTES)) {
+      throw new BadRequestException({ 
+        error: 'IMAGE_SIZE_LIMIT', 
+        message: `total image size exceeds the ${MAX_IMAGE_BYTES} byte limit` 
+      });
     }
     
     // Issue #65: Compute category median and check for price outliers
@@ -236,6 +246,31 @@ export class CatalogController {
     const p = await this.price(o, validUntil);
     await this.s.prisma.offer.update({ where: { id }, data: { tiersUsdc: p.tiersUsdc, fxQuoteId: p.fxQuoteId, offerHash: p.offerHash, validUntil, status: 'LIVE' } });
     return { id, status: 'LIVE', offerHash: p.offerHash, ngnPerUsd: p.rate };
+  }
+
+  /**
+   * Issue #241: Archive a live offer instead of deleting it. Pools keep their offer snapshot, and the offer
+   * disappears from public lists until it is unarchived. Allowed only while it is still within its validity.
+   */
+  @Roles('SUPPLIER') @Post('offers/:id/archive') @HttpCode(200)
+  async archive(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    const o = await this.mine(id, u.id);
+    if (o.status !== 'LIVE') throw new BadRequestException({ error: 'BAD_STATE', message: 'Only live offers can be archived' });
+    if (o.validUntil <= this.s.now()) throw new BadRequestException({ error: 'EXPIRED', message: 'Offer has expired' });
+    const archived = await this.s.prisma.offer.update({ where: { id }, data: { status: 'ARCHIVED', archivedAt: this.s.now() } });
+    await createOfferRevision(this.s.prisma, id, u.id, 'ARCHIVE', archived as Prisma.InputJsonValue);
+    return { id, status: 'ARCHIVED', archivedAt: archived.archivedAt };
+  }
+
+  /** Issue #241: Unarchive an archived offer, allowed only before its expiry. */
+  @Roles('SUPPLIER') @Post('offers/:id/unarchive') @HttpCode(200)
+  async unarchive(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    const o = await this.mine(id, u.id);
+    if (o.status !== 'ARCHIVED') throw new BadRequestException({ error: 'BAD_STATE', message: 'Only archived offers can be unarchived' });
+    if (o.validUntil <= this.s.now()) throw new BadRequestException({ error: 'EXPIRED', message: 'Offer has expired' });
+    const restored = await this.s.prisma.offer.update({ where: { id }, data: { status: 'LIVE', archivedAt: null } });
+    await createOfferRevision(this.s.prisma, id, u.id, 'UNARCHIVE', restored as Prisma.InputJsonValue);
+    return { id, status: 'LIVE' };
   }
 
   /** Current NGN per USD from the configured sources, so the offer form can preview USDC prices. Blocked on divergence. */
@@ -303,7 +338,7 @@ export class CatalogController {
   @Public() @Get('offers/:id') @Header('Cache-Control', CACHE_CONTROL.catalog)
   async one(@Param('id') id: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const o = await this.s.prisma.offer.findUnique({ where: { id } });
-    if (!o || o.status === 'DRAFT' || o.startsAt > this.s.now()) throw new NotFoundException('offer not found');
+    if (!o || o.status === 'DRAFT' || o.status === 'ARCHIVED' || o.startsAt > this.s.now()) throw new NotFoundException('offer not found');
     const result = publicOffer(o);
     
     // Issue #68: ETag support for conditional GET

@@ -1,7 +1,8 @@
 import { decodeEvent, type DecodedEvent, type RawEvent } from './decode.js';
 import type { Projector } from './projector.js';
 import {
-  DEFAULT_INDEXER_BATCH_LEDGERS, DEFAULT_INDEXER_LAG_ALERT_LEDGERS, DEFAULT_INDEXER_PROGRESS_LOG_LEDGERS,
+  DEFAULT_INDEXER_BATCH_LEDGERS, DEFAULT_INDEXER_BATCH_MIN_LEDGERS, DEFAULT_INDEXER_BATCH_TARGET_MS,
+  DEFAULT_INDEXER_LAG_ALERT_LEDGERS, DEFAULT_INDEXER_PROGRESS_LOG_LEDGERS,
   DEFAULT_INDEXER_RETRIES, DEFAULT_INDEXER_RETRY_BASE_MS, DEFAULT_INDEXER_RETRY_JITTER, DEFAULT_INDEXER_RETRY_MAX_MS,
 } from '../config/env.js';
 import type { Metrics } from '../observability/metrics.js';
@@ -20,7 +21,8 @@ export interface RpcPort {
 
 export interface CursorStore {
   get(): Promise<number | undefined>;
-  set(ledger: number): Promise<void>;
+  set(ledger: number, batchSize?: number): Promise<void>;
+  setBatchSize?(batchSize: number): Promise<void>;
 }
 
 export interface EventSink {
@@ -82,6 +84,9 @@ export async function withBackoff<T>(fn: () => Promise<T>, o: BackoffOptions): P
 }
 
 export interface IndexerOptions {
+  minBatchLedgers?: number;
+  batchTargetMs?: number;
+  now?: () => number;
   retries?: number;
   backoffBaseMs?: number;
   backoffMaxMs?: number;
@@ -94,6 +99,7 @@ export interface IndexerOptions {
 
 export class Indexer {
   metrics: IndexerMetrics = { lag: 0, lastLedger: 0, behindRetention: false };
+  private currentBatch: number;
 
   constructor(
     private readonly rpc: RpcPort,
@@ -108,20 +114,31 @@ export class Indexer {
     private readonly lagAlertLedgers = DEFAULT_INDEXER_LAG_ALERT_LEDGERS,
     /** Prometheus registry for the lag gauge (#85). Optional so unit tests need no observability setup. */
     private readonly prom?: Metrics,
-    /** Backoff and progress-log settings (#87). Optional so existing callers keep their behaviour. */
+    /** Adaptive batch, backoff and progress settings (#87, #259). */
     private readonly options: IndexerOptions = {},
-  ) {}
+  ) {
+    const minBatch = options.minBatchLedgers ?? DEFAULT_INDEXER_BATCH_MIN_LEDGERS;
+    this.currentBatch = Math.max(1, Math.min(batch, minBatch));
+    this.recordBatchMetric();
+  }
+
+  get currentBatchLedgers(): number {
+    return this.currentBatch;
+  }
 
   /** One poll: fetch from the cursor, store raw, project, advance. Safe to call repeatedly. */
   async tick(): Promise<{ processed: number }> {
-    const retry = <T>(name: string, call: () => Promise<T>): Promise<T> => withBackoff(call, {
+    const retry = <T>(name: string, call: () => Promise<T>, onRetry?: () => void): Promise<T> => withBackoff(call, {
       retries: this.options.retries ?? DEFAULT_INDEXER_RETRIES,
       baseMs: this.options.backoffBaseMs ?? DEFAULT_INDEXER_RETRY_BASE_MS,
       maxMs: this.options.backoffMaxMs ?? DEFAULT_INDEXER_RETRY_MAX_MS,
       jitter: this.options.backoffJitter ?? DEFAULT_INDEXER_RETRY_JITTER,
       sleep: this.options.sleep,
       random: this.options.random,
-      onRetry: (attempt, delayMs, error) => console.warn(`[indexer] ${name} failed (${(error as Error).message}); retry ${attempt} in ${delayMs}ms`),
+      onRetry: (attempt, delayMs, error) => {
+        onRetry?.();
+        console.warn(`[indexer] ${name} failed (${(error as Error).message}); retry ${attempt} in ${delayMs}ms`);
+      },
     });
     const latest = await retry('latestLedger', () => this.rpc.latestLedger());
     const oldest = await retry('oldestLedger', () => this.rpc.oldestLedger());
@@ -130,10 +147,21 @@ export class Indexer {
     if (this.metrics.behindRetention) {
       throw new Error(`indexer is behind the RPC event retention window (cursor ${from}, oldest ${oldest}); backfill required`);
     }
-    const to = Math.min(latest, from + this.batch);
+    const to = Math.min(latest, from + this.currentBatch);
     let processed = 0;
     if (to > from) {
-      const raws = await retry('getEvents', () => this.rpc.getEvents(from + 1, to, this.contractIds));
+      const clock = this.options.now ?? (() => performance.now());
+      const requestStartedAt = clock();
+      let retries = 0;
+      let raws: RawEvent[];
+      try {
+        raws = await retry('getEvents', () => this.rpc.getEvents(from + 1, to, this.contractIds), () => { retries++; });
+      } catch (error) {
+        await this.adjustBatch(false);
+        throw error;
+      }
+      const elapsedMs = clock() - requestStartedAt;
+      await this.adjustBatch(retries === 0 && elapsedMs <= (this.options.batchTargetMs ?? DEFAULT_INDEXER_BATCH_TARGET_MS));
       for (const raw of raws) {
         await this.sink.saveRaw(raw);
         const ev = decodeEvent(raw);
@@ -142,9 +170,10 @@ export class Indexer {
           if (this.onApplied) await this.onApplied(ev).catch((e: Error) => console.error(`[indexer] onApplied ${ev.contract}.${ev.event}: ${e.message}`));
         }
       }
-      await this.cursor.set(to);
     }
-    this.metrics.lastLedger = Math.max(to, from);
+    const completedThrough = Math.max(to, from);
+    await this.cursor.set(completedThrough, this.currentBatch);
+    this.metrics.lastLedger = completedThrough;
     this.metrics.lag = Math.max(0, latest - this.metrics.lastLedger);
     this.prom?.setGauge('indexer_lag_ledgers', {}, this.metrics.lag);
     this.logProgress(from, to, processed);
@@ -165,6 +194,19 @@ export class Indexer {
     const start = oldest + RETENTION_MARGIN_LEDGERS;
     console.warn(`[indexer] no cursor yet: starting near the oldest retained ledger (${start}, oldest ${oldest}); earlier events, if any, need a backfill`);
     return start - 1;
+  }
+
+  private async adjustBatch(fastSuccess: boolean): Promise<void> {
+    const minBatch = Math.max(1, Math.min(this.batch, this.options.minBatchLedgers ?? DEFAULT_INDEXER_BATCH_MIN_LEDGERS));
+    this.currentBatch = fastSuccess
+      ? Math.min(this.batch, this.currentBatch + Math.max(1, Math.ceil(this.currentBatch / 2)))
+      : Math.max(minBatch, Math.floor(this.currentBatch / 2));
+    this.recordBatchMetric();
+    await this.cursor.setBatchSize?.(this.currentBatch);
+  }
+
+  private recordBatchMetric(): void {
+    this.prom?.setGauge('indexer_batch_ledgers', {}, this.currentBatch);
   }
 
   get shouldAlert(): boolean {

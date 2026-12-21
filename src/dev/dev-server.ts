@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics), { logger: ['error', 'warn'], bodyParser: false });
   app.setGlobalPrefix('v1');
   app.enableCors({ origin: true, credentials: true });
-  app.useBodyParser('json', { limit: env.JSON_BODY_LIMIT, verify: (req, _res, body) => captureAnchorWebhookBody(req, body) });
+  app.useBodyParser('json', { limit: env.JSON_BODY_LIMIT, verify: (req: Parameters<typeof captureAnchorWebhookBody>[0], _res: unknown, body: Buffer) => captureAnchorWebhookBody(req, body) } as never);
   app.useBodyParser('raw', { type: UPLOAD_TYPES, limit: env.UPLOAD_BODY_LIMIT });
   await app.listen(env.PORT);
   console.log(`dev api listening on :${env.PORT} (indexer from ledger ${env.INDEXER_START_LEDGER})`);

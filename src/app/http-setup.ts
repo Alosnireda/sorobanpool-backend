@@ -83,10 +83,12 @@ export function configureHttp(
   // Stamp every response with the API version so clients can detect mismatches (#309).
   app.use(apiVersionHeader);
   // Small JSON limit keeps a flood of large bodies from exhausting memory; uploads keep their own, larger limit.
+  // Nest's typed options omit body-parser's `verify`, but it is passed through at runtime; it captures the raw bytes
+  // the anchor webhook signature is computed over.
   app.useBodyParser('json', {
     limit: env.JSON_BODY_LIMIT,
-    verify: (req, _res, body) => captureAnchorWebhookBody(req, body),
-  });
+    verify: (req: Parameters<typeof captureAnchorWebhookBody>[0], _res: unknown, body: Buffer) => captureAnchorWebhookBody(req, body),
+  } as never);
   app.useBodyParser('raw', { type: UPLOAD_TYPES, limit: env.UPLOAD_BODY_LIMIT });
   app.use(payloadTooLarge);
   app.use(compressJson(env.COMPRESSION_THRESHOLD_BYTES));

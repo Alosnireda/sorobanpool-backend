@@ -115,13 +115,15 @@ export class MetricsController {
   async scrape(@Headers('authorization') auth?: string): Promise<string> {
     const token = this.s.env.METRICS_TOKEN;
     if (token ? auth !== `Bearer ${token}` : this.s.env.NODE_ENV === 'production') throw new UnauthorizedException('metrics token required');
-    const [pending, failed, indexer] = await Promise.all([
+    const [pending, failed, indexer, cursor] = await Promise.all([
       this.s.prisma.notification.count({ where: { status: 'PENDING' } }),
       this.s.prisma.notification.count({ where: { status: 'FAILED' } }),
       indexerSignal(readinessDeps(this.s), this.s.env.INDEXER_LAG_ALERT_LEDGERS),
+      this.s.prisma.indexerCursor.findUnique({ where: { id: 'main' }, select: { batchSize: true } }),
     ]);
     // Derived from the shared cursor at scrape time, so the gauge works when the indexer runs as a separate role.
     this.m.setGauge('indexer_lag_ledgers', {}, indexer.lag ?? 0);
+    if (cursor?.batchSize !== null && cursor?.batchSize !== undefined) this.m.setGauge('indexer_batch_ledgers', {}, cursor.batchSize);
     recordDatabasePoolMetrics(this.m, databasePoolStats(this.s.prisma));
     return this.m.render({ sp_notifications_pending: pending, sp_notifications_failed: failed });
   }

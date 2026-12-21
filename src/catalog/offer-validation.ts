@@ -53,6 +53,7 @@ export interface OfferDraft {
   maxUnits: number;
   maxPerMember: number;
   leadTimeHours: number;
+  startsAt?: Date;
   validUntil: Date;
 }
 
@@ -121,8 +122,11 @@ export function validateOffer(
   }
   
   // Issue #69: Enforce MAX_VALIDITY_DAYS maximum
-  const days = (draft.validUntil.getTime() - now.getTime()) / 86_400_000;
-  if (days <= 0) errors.push('validUntil must be in the future');
+  const startsAt = draft.startsAt?.getTime();
+  if (startsAt !== undefined && !Number.isFinite(startsAt)) errors.push('startsAt must be a valid date');
+  const effectiveStart = Math.max(now.getTime(), startsAt !== undefined && Number.isFinite(startsAt) ? startsAt : now.getTime());
+  const days = (draft.validUntil.getTime() - effectiveStart) / 86_400_000;
+  if (days <= 0) errors.push(draft.startsAt && startsAt !== undefined && startsAt > now.getTime() ? 'validUntil must be after startsAt' : 'validUntil must be in the future');
   if (days > MAX_VALIDITY_DAYS) errors.push(`offers are valid for at most ${MAX_VALIDITY_DAYS} days`);
 
   const banned = findBannedKeyword(`${draft.title} ${draft.description} ${draft.brand ?? ''}`);

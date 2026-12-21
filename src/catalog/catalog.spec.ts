@@ -38,6 +38,7 @@ describe('canonical JSON and offer hash', () => {
     const h = offerHash(base);
     expect(h).toMatch(/^[0-9a-f]{64}$/);
     expect(offerHash({ ...base })).toBe(h);
+    expect(offerHash({ ...base, startsAt: new Date('2026-10-01T00:00:00Z') })).not.toBe(h);
     expect(offerHash({ ...base, moq: 11 })).not.toBe(h);
     expect(offerHash({ ...base, tiers: [{ minUnits: 10, unitPrice: 6n }] })).not.toBe(h);
   });

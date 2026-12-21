@@ -164,18 +164,18 @@ describe('Projector', () => {
 });
 
 describe('Indexer', () => {
-  function harness(opts: { latest: number; oldest?: number; events?: RawEvent[]; cursor?: number; start?: StartLedger; metrics?: Metrics; lagAlert?: number; options?: IndexerOptions }) {
+  function harness(opts: { latest: number; oldest?: number; events?: RawEvent[]; cursor?: number; start?: StartLedger; metrics?: Metrics; lagAlert?: number; options?: IndexerOptions; batch?: number; getEvents?: RpcPort['getEvents'] }) {
     let cursor = opts.cursor;
     const saved: RawEvent[] = [];
     const rpc: RpcPort = {
       latestLedger: async () => opts.latest,
       oldestLedger: async () => opts.oldest ?? 1,
-      getEvents: async (from, to) => (opts.events ?? []).filter((e) => e.ledger >= from && e.ledger <= to),
+      getEvents: opts.getEvents ?? (async (from, to) => (opts.events ?? []).filter((e) => e.ledger >= from && e.ledger <= to)),
     };
     const cur: CursorStore = { get: async () => cursor, set: async (l) => void (cursor = l) };
     const sink: EventSink = { saveRaw: async (r) => void saved.push(r) };
     const store = new MemoryReadStore();
-    const idx = new Indexer(rpc, cur, sink, new Projector(store), ['Cx'], opts.start ?? 1, 50, undefined, opts.lagAlert, opts.metrics, opts.options);
+    const idx = new Indexer(rpc, cur, sink, new Projector(store), ['Cx'], opts.start ?? 1, opts.batch ?? 50, undefined, opts.lagAlert, opts.metrics, opts.options);
     return { idx, saved, store, cursor: () => cursor };
   }
 
@@ -210,6 +210,52 @@ describe('Indexer', () => {
     expect(h.idx.metrics.lag).toBe(21);
     expect(h.idx.shouldAlert).toBe(true); // above the configured limit of 10
     expect(m.render()).toContain('indexer_lag_ledgers 21');
+  });
+
+  it('adapts the batch to RPC latency, caps the range, and exports its current size (#259)', async () => {
+    let clock = 0;
+    let latency = 50;
+    let fail = false;
+    const metrics = new Metrics();
+    const h = harness({
+      latest: 1000,
+      cursor: 0,
+      batch: 40,
+      metrics,
+      options: { minBatchLedgers: 10, batchTargetMs: 100, retries: 0, now: () => clock },
+      getEvents: async () => {
+        if (fail) throw new Error('RPC timeout');
+        clock += latency;
+        return [];
+      },
+    });
+
+    await h.idx.tick();
+    expect(h.idx.currentBatchLedgers).toBe(15);
+    expect(h.cursor()).toBe(10);
+
+    fail = true;
+    await expect(h.idx.tick()).rejects.toThrow('RPC timeout');
+    expect(h.idx.currentBatchLedgers).toBe(10);
+    expect(h.cursor()).toBe(10);
+    expect(metrics.render()).toContain('indexer_batch_ledgers 10');
+
+    fail = false;
+    await h.idx.tick();
+    expect(h.idx.currentBatchLedgers).toBe(15);
+    expect(h.cursor()).toBe(20);
+
+    latency = 150;
+    await h.idx.tick();
+    expect(h.idx.currentBatchLedgers).toBe(10);
+    expect(h.cursor()).toBe(35);
+    latency = 50;
+    await h.idx.tick();
+    await h.idx.tick();
+    await h.idx.tick();
+    await h.idx.tick();
+    expect(h.idx.currentBatchLedgers).toBe(40);
+    expect(metrics.render()).toContain('indexer_batch_ledgers 40');
   });
 
   it('a fresh install with no explicit start begins just inside the retention window', async () => {

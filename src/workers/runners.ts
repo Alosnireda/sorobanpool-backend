@@ -165,6 +165,8 @@ export function startIndexer(s: Services, server: rpc.Server, intervalMs = 5000,
     s.env.INDEXER_LAG_ALERT_LEDGERS, metrics,
     {
       retries: s.env.INDEXER_RETRIES,
+      minBatchLedgers: s.env.INDEXER_BATCH_MIN_LEDGERS,
+      batchTargetMs: s.env.INDEXER_BATCH_TARGET_MS,
       backoffBaseMs: s.env.INDEXER_RETRY_BASE_MS,
       backoffMaxMs: s.env.INDEXER_RETRY_MAX_MS,
       backoffJitter: s.env.INDEXER_RETRY_JITTER,

@@ -479,6 +479,10 @@
               ]
             }
           },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
           "validUntil": {
             "type": "string",
             "format": "date-time"
@@ -500,6 +504,7 @@
           "unitLabel",
           "category",
           "moq",
+          "startsAt",
           "validUntil",
           "status"
         ]
@@ -692,6 +697,33 @@
     "/v1/admin/fx": {
       "get": {
         "operationId": "AdminController.fxHistory",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-roles": [
+          "ADMIN"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/admin/indexer": {
+      "get": {
+        "operationId": "AdminController.indexerStatus",
         "tags": [
           "Admin"
         ],

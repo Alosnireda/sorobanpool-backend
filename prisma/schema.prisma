@@ -150,6 +150,7 @@ model Offer {
   maxPerMember     Int
   leadTimeHours    Int
   deliveryAreas    Json
+  startsAt         DateTime    @default(now())
   validUntil       DateTime
   offerHash        String
   status           OfferStatus @default(DRAFT)
@@ -159,6 +160,7 @@ model Offer {
   revisions        OfferRevision[]
 
   @@index([status, category])
+  @@index([status, startsAt, validUntil])
   @@index([priceOutlierFlag, status])
 }
 
@@ -383,9 +385,11 @@ model ChainEvent {
 }
 
 model IndexerCursor {
-  id         String   @id
-  lastLedger Int
-  updatedAt  DateTime @updatedAt
+  id                String   @id
+  lastLedger        Int
+  batchSize         Int?
+  lastSuccessfulRun DateTime?
+  updatedAt         DateTime @updatedAt
 }
 
 model Notification {

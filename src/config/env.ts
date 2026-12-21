@@ -13,6 +13,8 @@ export const DEFAULT_INDEXER_LAG_ALERT_LEDGERS = 20;
 
 /** Bounds for one indexer poll and its RPC retries (#87). */
 export const DEFAULT_INDEXER_BATCH_LEDGERS = 1000;
+export const DEFAULT_INDEXER_BATCH_MIN_LEDGERS = 100;
+export const DEFAULT_INDEXER_BATCH_TARGET_MS = 5000;
 export const DEFAULT_INDEXER_EVENT_PAGE_SIZE = 200;
 export const DEFAULT_INDEXER_EVENT_MAX_PAGES = 50;
 export const DEFAULT_INDEXER_RETRIES = 3;
@@ -105,8 +107,12 @@ export const envSchema = z.object({
   INDEXER_START_LEDGER: z.coerce.number().int().positive().optional(),
   /** Ledgers behind the RPC tip at which the indexer alert fires and /health reports `indexer: degraded` (#85). */
   INDEXER_LAG_ALERT_LEDGERS: z.coerce.number().int().positive().default(DEFAULT_INDEXER_LAG_ALERT_LEDGERS),
-  /** Maximum ledgers scanned by one indexer tick (#87). */
+  /** Maximum ledgers scanned by one adaptive indexer tick (#87). */
   INDEXER_BATCH_LEDGERS: z.coerce.number().int().positive().default(DEFAULT_INDEXER_BATCH_LEDGERS),
+  /** Minimum ledgers scanned by one adaptive indexer tick. */
+  INDEXER_BATCH_MIN_LEDGERS: z.coerce.number().int().positive().default(DEFAULT_INDEXER_BATCH_MIN_LEDGERS),
+  /** Target RPC response time for adaptive indexer batches. */
+  INDEXER_BATCH_TARGET_MS: z.coerce.number().int().positive().default(DEFAULT_INDEXER_BATCH_TARGET_MS),
   /** Events requested per RPC getEvents page; the RPC caps this at 200 (#87). */
   INDEXER_EVENT_PAGE_SIZE: z.coerce.number().int().min(1).max(200).default(DEFAULT_INDEXER_EVENT_PAGE_SIZE),
   /** Hard cap on RPC pages per getEvents call, so a hot ledger range cannot exhaust memory (#87). */
@@ -174,6 +180,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error(`Invalid environment (${lines.length} issue${lines.length === 1 ? '' : 's'}):\n${lines.join('\n')}`);
   }
   const d = parsed.data;
+  if (d.INDEXER_BATCH_MIN_LEDGERS > d.INDEXER_BATCH_LEDGERS) {
+    throw new Error('Invalid environment: INDEXER_BATCH_MIN_LEDGERS must not exceed INDEXER_BATCH_LEDGERS');
+  }
   if (d.NODE_ENV === 'production' && (d.OTP_DEV_ECHO || d.BOOTSTRAP_ADMIN_PHONES || d.BOOTSTRAP_ARBITER_PHONES)) {
     throw new Error('OTP_DEV_ECHO and BOOTSTRAP_*_PHONES are development-only and are refused when NODE_ENV=production');
   }

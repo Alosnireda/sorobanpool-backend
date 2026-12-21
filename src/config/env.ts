@@ -142,6 +142,8 @@ export const envSchema = z.object({
   OTP_HOURLY_LIMIT: z.coerce.number().int().positive().default(5),
   /** Maximum wrong OTP attempts before invalidating the challenge. */
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  /** When true, keeper logs intended actions without submitting transactions (#275). */
+  KEEPER_DRY_RUN: z.coerce.boolean().default(false),
 });
 
 export type Env = z.infer<typeof envSchema>;

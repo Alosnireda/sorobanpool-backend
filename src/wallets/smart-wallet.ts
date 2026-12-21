@@ -52,3 +52,14 @@ export function walletAddress(deployer: string, salt: Buffer, networkPassphrase:
 }
 
 export const isSmartWallet = (address: string | null | undefined): boolean => !!address && StrKey.isValidContract(address);
+
+/**
+ * The base64url credential id (the Passkey table's encoding) from a `wallet.key_add` / `wallet.key_rm` event key.
+ * The wallet contract emits the raw credential id bytes; a string key is accepted as already base64url.
+ * Returns null for anything else, so a malformed event is reported instead of projected.
+ */
+export function credentialIdFromEventKey(key: unknown): string | null {
+  if (key instanceof Uint8Array) return key.length ? isoBase64URL.fromBuffer(new Uint8Array(key)) : null;
+  if (typeof key === 'string' && /^[A-Za-z0-9_-]+$/.test(key)) return key;
+  return null;
+}

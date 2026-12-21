@@ -6,7 +6,10 @@ import { formatUsdc, toStroops } from '../common/money.js';
 import { ceilingPrice, type Tier } from '../pools/pricing.js';
 import { bigintOrUndefined, decodeEvent, eventPoolId, type RawEvent } from '../indexer/decode.js';
 import type { CursorStore, EventSink } from '../indexer/indexer.service.js';
-import type { ActivityEventRow, BondRow, CommitmentRow, DisputeRow, PoolRow, PoolState, ReadStore, ReputationTierRow } from '../indexer/read-model.js';
+import type {
+  ActivityEventRow, BondRow, CommitmentRow, DisputeRow, PasskeyLinkRow, PoolRow, PoolState, ReadStore, ReputationTierRow,
+  SignerMismatchRow, WalletSignerRow,
+} from '../indexer/read-model.js';
 import type { OtpRecord, OtpStore } from '../auth/otp.service.js';
 import type { SessionRecord, SessionStore } from '../auth/token.service.js';
 import type { UsageStore } from '../relayer/allowlist.js';
@@ -456,6 +459,49 @@ export class PrismaReadStore implements ReadStore {
         poolId: r.poolId, type: r.type, actor: r.actor ?? null, units: r.units ?? null, tier: r.tier ?? null,
         ledger: r.ledger, occurredAt: r.occurredAt, aggregate: r.aggregate,
       },
+    });
+  }
+
+  // ── Smart wallet signers (#263) ──────────────────────────────────────────
+
+  async walletOwner(walletAddress: string): Promise<{ userId: string } | undefined> {
+    const u = await this.db.user.findUnique({ where: { walletAddress }, select: { id: true } });
+    return u ? { userId: u.id } : undefined;
+  }
+
+  async passkeyLink(credentialId: string): Promise<PasskeyLinkRow | undefined> {
+    const p = await this.db.passkey.findUnique({
+      where: { credentialId },
+      select: { id: true, userId: true, onChainRemovedAt: true, user: { select: { walletAddress: true } } },
+    });
+    return p ? { passkeyId: p.id, userId: p.userId, userWalletAddress: p.user.walletAddress, onChainRemovedAt: p.onChainRemovedAt } : undefined;
+  }
+
+  async setPasskeyOnChainState(passkeyId: string, state: { removedAt: Date | null; ledger: number }): Promise<void> {
+    await this.db.passkey.update({ where: { id: passkeyId }, data: { onChainRemovedAt: state.removedAt, onChainLedger: state.ledger } });
+  }
+
+  async walletSigner(walletAddress: string, credentialId: string): Promise<WalletSignerRow | undefined> {
+    const w = await this.db.walletSigner.findUnique({ where: { walletAddress_credentialId: { walletAddress, credentialId } } });
+    return w
+      ? { walletAddress: w.walletAddress, credentialId: w.credentialId, active: w.active, addedLedger: w.addedLedger, removedLedger: w.removedLedger, lastEventLedger: w.lastEventLedger }
+      : undefined;
+  }
+
+  async saveWalletSigner(r: WalletSignerRow): Promise<void> {
+    const data = { active: r.active, addedLedger: r.addedLedger, removedLedger: r.removedLedger, lastEventLedger: r.lastEventLedger };
+    await this.db.walletSigner.upsert({
+      where: { walletAddress_credentialId: { walletAddress: r.walletAddress, credentialId: r.credentialId } },
+      create: { walletAddress: r.walletAddress, credentialId: r.credentialId, ...data },
+      update: data,
+    });
+  }
+
+  async saveSignerMismatch(r: SignerMismatchRow): Promise<void> {
+    await this.db.walletSignerMismatch.upsert({
+      where: { eventId_reason: { eventId: r.eventId, reason: r.reason } },
+      create: { walletAddress: r.walletAddress, credentialId: r.credentialId, reason: r.reason, eventId: r.eventId, ledger: r.ledger },
+      update: {},
     });
   }
 }

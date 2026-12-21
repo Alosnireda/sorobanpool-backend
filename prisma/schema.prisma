@@ -59,7 +59,43 @@ model Passkey {
   label        String?
   lastUsedAt   DateTime?
   createdAt    DateTime  @default(now())
+  /// Set when the user's smart wallet emitted `key_rm` for this credential (#263): it can no longer sign on-chain.
+  onChainRemovedAt DateTime?
+  /// Ledger of the last `key_add` / `key_rm` seen for this credential.
+  onChainLedger    Int?
   user         User      @relation(fields: [userId], references: [id])
+}
+
+/// The signer set of each passkey smart wallet as the chain reports it (`wallet.key_add` / `wallet.key_rm`, #263).
+model WalletSigner {
+  walletAddress   String
+  /// base64url credential id, the same encoding as Passkey.credentialId.
+  credentialId    String
+  active          Boolean
+  addedLedger     Int?
+  removedLedger   Int?
+  lastEventLedger Int
+  updatedAt       DateTime @updatedAt
+
+  @@id([walletAddress, credentialId])
+  @@index([credentialId])
+}
+
+/// A signer change the database cannot account for (#263). Raised as an alert; resolved by an operator.
+/// reason: UNKNOWN_SIGNER_ADDED | FOREIGN_SIGNER_ADDED | UNKNOWN_SIGNER_REMOVED | WALLET_NOT_LINKED
+model WalletSignerMismatch {
+  id            String    @id @default(cuid())
+  walletAddress String
+  credentialId  String
+  reason        String
+  eventId       String
+  ledger        Int
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+
+  @@unique([eventId, reason])
+  @@index([walletAddress])
+  @@index([resolvedAt])
 }
 
 /// One-shot WebAuthn challenge (registration is bound to a user; usernameless login is not).

@@ -28,3 +28,20 @@ export const contractId = (d: Deployments, n: ContractName): string => d.contrac
 /** contract id -> logical name, for the sponsorship allow-list. */
 export const contractNameMap = (d: Deployments): Map<string, ContractName> =>
   new Map(CONTRACT_NAMES.map((n) => [d.contracts[n].id, n]));
+
+const KNOWN_PASSPHRASES: Record<string, string> = {
+  testnet: 'Test SDF Network ; September 2015',
+  public: 'Public Global Stellar Network ; September 2015',
+  mainnet: 'Public Global Stellar Network ; September 2015',
+  futurenet: 'Test SDF Future Network ; October 2022',
+};
+
+/** Fail fast if the deployments file network disagrees with the RPC passphrase (#273). */
+export function assertNetworkPassphraseMatches(d: Deployments, rpcPassphrase: string): void {
+  const expected = KNOWN_PASSPHRASES[d.network.toLowerCase()];
+  if (expected && expected !== rpcPassphrase) {
+    throw new Error(
+      `Network passphrase mismatch: deployments file specifies "${d.network}" ("${expected}"), but RPC/config reported "${rpcPassphrase}"`,
+    );
+  }
+}

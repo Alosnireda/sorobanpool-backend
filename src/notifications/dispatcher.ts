@@ -3,6 +3,7 @@ import { callWithPolicy, CircuitBreaker, CircuitOpenError, DEFAULT_BREAKER, PROV
 import type { DecodedEvent } from '../indexer/decode.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { currentTemplateVersion, nextAllowedTime, render, shouldSendNow, type Lang, type TemplateName } from './templates.js';
+import { type Metrics, recordNotificationDelivery } from '../observability/metrics.js';
 
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 
@@ -37,10 +38,11 @@ export async function enqueue(db: Pick<PrismaClient, 'notification'>, userId: st
 }
 
 /** Sends due messages. Failures back off exponentially (2^attempts minutes) and end as FAILED after MAX_ATTEMPTS. */
-export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50): Promise<{ sent: number; retried: number; failed: number; skipped: number }> {
+export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50, metrics?: Metrics): Promise<{ sent: number; retried: number; failed: number; skipped: number }> {
   const due = await db.notification.findMany({ where: { status: 'PENDING', runAfter: { lte: now } }, orderBy: { runAfter: 'asc' }, take: batch });
   const r = { sent: 0, retried: 0, failed: 0, skipped: 0 };
   for (const n of due) {
+    const channel = (n as { channel?: string }).channel ?? 'sms';
     try {
       const user = await db.user.findUniqueOrThrow({ where: { id: n.userId } });
       const userStatus = (user as { status?: string }).status?.toUpperCase();
@@ -56,6 +58,7 @@ export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50)
       await sms.send(user.phone, text);
       await db.notification.update({ where: { id: n.id }, data: { status: 'SENT', sentAt: now, attempts: n.attempts + 1, lastError: null } });
       r.sent++;
+      recordNotificationDelivery(metrics, 'sent', channel, n.template);
     } catch (e) {
       // The provider is known to be down: leave this and the rest of the batch pending, without spending attempts,
       // and let a later run pick them up once the breaker half-opens.
@@ -66,8 +69,13 @@ export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50)
         where: { id: n.id },
         data: { attempts, lastError: (e as Error).message.slice(0, 300), status: dead ? 'FAILED' : 'PENDING', runAfter: new Date(now.getTime() + 2 ** attempts * 60_000) },
       });
-      if (dead) r.failed++;
-      else r.retried++;
+      if (dead) {
+        r.failed++;
+        recordNotificationDelivery(metrics, 'failed', channel, n.template);
+      } else {
+        r.retried++;
+        recordNotificationDelivery(metrics, 'retried', channel, n.template);
+      }
     }
   }
   return r;

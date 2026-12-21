@@ -3,7 +3,7 @@ import {
   Transaction, TransactionBuilder, xdr,
 } from '@stellar/stellar-sdk';
 import { walletAddress, walletSalt } from '../wallets/smart-wallet.js';
-import { type ContractName, contractId, type Deployments } from './deployments.js';
+import { assertNetworkPassphraseMatches, type ContractName, contractId, type Deployments } from './deployments.js';
 import { credentialAddress, inspectUserTx } from './inspect.js';
 import { extendTtl, instanceAndCodeKeys, needsExtension, ttlStatus } from './ttl.js';
 import { instrumentRpcServer } from '../observability/tracing.js';
@@ -61,7 +61,14 @@ export class ChainService {
   private readonly lock = new Mutex();
 
   constructor(private readonly o: ChainOptions) {
+    assertNetworkPassphraseMatches(o.deployments, o.passphrase);
     this.server = instrumentRpcServer(new rpc.Server(o.rpcUrl, { allowHttp: o.rpcUrl.startsWith('http://') }), o.tracer);
+  }
+
+  /** Verify the live RPC network passphrase matches the deployments file at startup (#273). */
+  async verifyNetworkPassphrase(): Promise<void> {
+    const net = await this.server.getNetwork();
+    assertNetworkPassphraseMatches(this.o.deployments, net.passphrase);
   }
 
   get sponsorAddress(): string {

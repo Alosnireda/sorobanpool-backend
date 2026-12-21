@@ -13,11 +13,12 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { rpc } from '@stellar/stellar-sdk';
 import { randomBytes } from 'node:crypto';
 import { AppModule } from '../app/app.module.js';
 import { buildServices } from '../app/services.js';
+import { captureAnchorWebhookBody, UPLOAD_TYPES } from '../app/http-setup.js';
 import { loadDeployments } from '../chain/deployments.js';
+import { createFailoverRpcServer } from '../chain/rpc-pool.js';
 import { loadEnv } from '../config/env.js';
 import { LocalObjectStore } from '../evidence/store.js';
 import { Metrics } from '../observability/metrics.js';
@@ -64,18 +65,19 @@ async function main(): Promise<void> {
   const prisma = createPrisma(env.DATABASE_URL, 1); // PGlite serves a single connection
   const deployments = loadDeployments(env.DEPLOYMENTS_FILE);
   const metrics = new Metrics();
-  const services = buildServices(env, prisma, deployments, { store: new LocalObjectStore(env.EVIDENCE_DIR), onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total') });
-  const server = new rpc.Server(env.RPC_URL);
+  const services = buildServices(env, prisma, deployments, { store: new LocalObjectStore(env.EVIDENCE_DIR), metrics, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total') });
+  const server = createFailoverRpcServer(env.RPC_URL, { metrics });
   // Start from "now": a fresh in-memory database has no history to replay.
   if (!process.env.INDEXER_START_LEDGER) env.INDEXER_START_LEDGER = (await server.getLatestLedger()).sequence;
   startIndexer(services, server, 3000, metrics);
   startKeeper(services, 6000);
   startTtlKeeper(services);
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics), { logger: ['error', 'warn'] });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics), { logger: ['error', 'warn'], bodyParser: false });
   app.setGlobalPrefix('v1');
   app.enableCors({ origin: true, credentials: true });
-  app.useBodyParser('raw', { type: ['image/*', 'video/mp4', 'application/pdf'], limit: '16mb' });
+  app.useBodyParser('json', { limit: env.JSON_BODY_LIMIT, verify: (req: Parameters<typeof captureAnchorWebhookBody>[0], _res: unknown, body: Buffer) => captureAnchorWebhookBody(req, body) } as never);
+  app.useBodyParser('raw', { type: UPLOAD_TYPES, limit: env.UPLOAD_BODY_LIMIT });
   await app.listen(env.PORT);
   console.log(`dev api listening on :${env.PORT} (indexer from ledger ${env.INDEXER_START_LEDGER})`);
 }

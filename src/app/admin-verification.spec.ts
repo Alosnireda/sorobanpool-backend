@@ -179,4 +179,36 @@ describe('admin verification: salts, revocation and FX history', () => {
       await h.http().get('/v1/admin/feature-flags').set(auth(user.token)).expect(403);
     });
   });
+
+  describe('GET /admin/indexer (#258)', () => {
+    it('returns the cursor, current tip, lag, and last successful cursor update to admins', async () => {
+      const admin = await h.login(PHONE_ADMIN);
+      await h.s.prisma.indexerCursor.deleteMany();
+      const lastRun = new Date('2026-12-20T12:34:56.000Z');
+      await h.s.prisma.indexerCursor.create({ data: { id: 'main', lastLedger: 980, batchSize: 750, lastSuccessfulRun: lastRun, updatedAt: lastRun } });
+
+      await h.http().get('/v1/admin/indexer').set(auth(admin.token)).expect(200, {
+        cursor: 980,
+        tip: 1000,
+        lag: 20,
+        lastSuccessfulRun: lastRun.toISOString(),
+      });
+      const metrics = await h.http().get('/v1/metrics').expect(200);
+      expect(metrics.text).toContain('indexer_batch_ledgers 750');
+
+      const user = await trader();
+      await h.http().get('/v1/admin/indexer').set(auth(user.token)).expect(403);
+    });
+
+    it('reports an unavailable cursor and lag before the indexer has completed a run', async () => {
+      const admin = await h.login(PHONE_ADMIN);
+      await h.s.prisma.indexerCursor.deleteMany();
+      await h.http().get('/v1/admin/indexer').set(auth(admin.token)).expect(200, {
+        cursor: null,
+        tip: 1000,
+        lag: null,
+        lastSuccessfulRun: null,
+      });
+    });
+  });
 });

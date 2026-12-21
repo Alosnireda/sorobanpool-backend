@@ -80,6 +80,35 @@ export interface ReputationTierRow {
   updatedAt: Date | null;
 }
 
+/** One credential in a smart wallet's on-chain signer set (#263). `credentialId` is base64url. */
+export interface WalletSignerRow {
+  walletAddress: string;
+  credentialId: string;
+  active: boolean;
+  addedLedger: number | null;
+  removedLedger: number | null;
+  lastEventLedger: number;
+}
+
+/** The Passkey row a credential id links to, with its owner's wallet. */
+export interface PasskeyLinkRow {
+  passkeyId: string;
+  userId: string;
+  /** The owner's smart wallet, or null when none has been deployed yet. */
+  userWalletAddress: string | null;
+  onChainRemovedAt: Date | null;
+}
+
+export type SignerMismatchReason = 'UNKNOWN_SIGNER_ADDED' | 'FOREIGN_SIGNER_ADDED' | 'UNKNOWN_SIGNER_REMOVED' | 'WALLET_NOT_LINKED';
+
+export interface SignerMismatchRow {
+  walletAddress: string;
+  credentialId: string;
+  reason: SignerMismatchReason;
+  eventId: string;
+  ledger: number;
+}
+
 /** One plain event in a pool's activity feed. `actor` is a full address kept server-side only. */
 export interface ActivityEventRow {
   poolId: bigint;
@@ -193,6 +222,15 @@ export interface ReadStore {
   reputationTier(subject: string, role: string): Promise<ReputationTierRow | undefined>;
   saveReputationTier(row: ReputationTierRow): Promise<void>;
   saveActivity(row: ActivityEventRow): Promise<void>;
+  /** The user whose smart wallet this is, if any. */
+  walletOwner(walletAddress: string): Promise<{ userId: string } | undefined>;
+  passkeyLink(credentialId: string): Promise<PasskeyLinkRow | undefined>;
+  /** Records whether the passkey can still sign on-chain (null = active). */
+  setPasskeyOnChainState(passkeyId: string, state: { removedAt: Date | null; ledger: number }): Promise<void>;
+  walletSigner(walletAddress: string, credentialId: string): Promise<WalletSignerRow | undefined>;
+  saveWalletSigner(row: WalletSignerRow): Promise<void>;
+  /** Idempotent per (eventId, reason). */
+  saveSignerMismatch(row: SignerMismatchRow): Promise<void>;
   /** True if the event id was already processed; marks it processed otherwise. */
   markProcessed(eventId: string, ev: { ledger: number; contract: string; topic: string }): Promise<boolean>;
   /** Runs `fn` so that all of its writes commit together or not at all. */
@@ -207,6 +245,12 @@ export class MemoryReadStore implements ReadStore {
   reputationTiers = new Map<string, ReputationTierRow>();
   activities: ActivityRow[] = [];
   processed = new Set<string>();
+  /** walletAddress -> userId */
+  walletOwners = new Map<string, string>();
+  /** credentialId -> passkey link */
+  passkeys = new Map<string, PasskeyLinkRow>();
+  walletSigners = new Map<string, WalletSignerRow>();
+  signerMismatches: SignerMismatchRow[] = [];
   async pool(id: bigint) { return this.pools.get(id); }
   async savePool(r: PoolRow) { this.pools.set(r.id, { ...r }); }
   async commitment(p: bigint, m: string) { return this.commitments.get(`${p}:${m}`); }
@@ -218,6 +262,16 @@ export class MemoryReadStore implements ReadStore {
   async reputationTier(subject: string, role: string) { return this.reputationTiers.get(`${subject}:${role}`); }
   async saveReputationTier(r: ReputationTierRow) { this.reputationTiers.set(`${r.subject}:${r.role}`, { ...r }); }
   async saveActivity(r: ActivityEventRow) { this.activities.push({ seq: this.activities.length + 1, ...r }); }
+  async walletOwner(w: string) { const userId = this.walletOwners.get(w); return userId ? { userId } : undefined; }
+  async passkeyLink(c: string) { const p = this.passkeys.get(c); return p ? { ...p } : undefined; }
+  async setPasskeyOnChainState(id: string, st: { removedAt: Date | null; ledger: number }) {
+    for (const [c, p] of this.passkeys) if (p.passkeyId === id) this.passkeys.set(c, { ...p, onChainRemovedAt: st.removedAt });
+  }
+  async walletSigner(w: string, c: string) { const r = this.walletSigners.get(`${w}:${c}`); return r ? { ...r } : undefined; }
+  async saveWalletSigner(r: WalletSignerRow) { this.walletSigners.set(`${r.walletAddress}:${r.credentialId}`, { ...r }); }
+  async saveSignerMismatch(r: SignerMismatchRow) {
+    if (!this.signerMismatches.some((m) => m.eventId === r.eventId && m.reason === r.reason)) this.signerMismatches.push({ ...r });
+  }
   async markProcessed(id: string) {
     if (this.processed.has(id)) return true;
     this.processed.add(id);
@@ -228,6 +282,7 @@ export class MemoryReadStore implements ReadStore {
     const snap = {
       pools: new Map(this.pools), commitments: new Map(this.commitments), disputes: new Map(this.disputes),
       bonds: new Map(this.bonds), reputationTiers: new Map(this.reputationTiers), activities: [...this.activities], processed: new Set(this.processed),
+      passkeys: new Map(this.passkeys), walletSigners: new Map(this.walletSigners), signerMismatches: [...this.signerMismatches],
     };
     try {
       return await fn(this);

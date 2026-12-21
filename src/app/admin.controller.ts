@@ -265,6 +265,21 @@ export class AdminController {
     return offers;
   }
 
+  /** Current indexer position and the latest successful cursor update (#258). */
+  @Roles('ADMIN') @Get('admin/indexer')
+  async indexerStatus() {
+    const [tip, cursor] = await Promise.all([
+      this.s.chain.latestLedger(),
+      this.s.prisma.indexerCursor.findUnique({ where: { id: 'main' }, select: { lastLedger: true, updatedAt: true, lastSuccessfulRun: true } }),
+    ]);
+    return {
+      cursor: cursor?.lastLedger ?? null,
+      tip,
+      lag: cursor ? Math.max(0, tip - cursor.lastLedger) : null,
+      lastSuccessfulRun: cursor ? (cursor.lastSuccessfulRun ?? cursor.updatedAt).toISOString() : null,
+    };
+  }
+
   @Roles('ADMIN') @Post('admin/offers/:id/takedown') @HttpCode(200)
   async takedown(@CurrentUser() admin: AuthedUser, @Param('id') id: string, @Body() body: unknown) {
     const b = parse(z.object({ reason: z.string().min(1).max(200).optional() }), body ?? {});
@@ -301,6 +316,18 @@ export class AdminController {
     return rows.map((r) => {
       const { sources, divergence } = storedSources(r.sources);
       return { id: r.id, pair: r.pair, rate: r.rate.toString(), sources, divergence, createdAt: r.createdAt };
+    });
+  }
+
+  /** Append-only state history for one anchor transfer, including transitions made by the expiry worker. */
+  @Roles('ADMIN') @Get('admin/anchor/transfers/:id/transitions')
+  async anchorTransferTransitions(@Param('id') id: string) {
+    const transfer = await this.s.prisma.anchorTransfer.findUnique({ where: { id }, select: { id: true } });
+    if (!transfer) throw new NotFoundException('anchor transfer not found');
+    return this.s.prisma.anchorTransferTransition.findMany({
+      where: { transferId: id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, fromStatus: true, toStatus: true, reason: true, createdAt: true },
     });
   }
 

@@ -7,6 +7,7 @@ import { dueActions, runKeeper, type ChainPort as KeeperChain, type KeeperAction
 import { PrismaCursorStore, PrismaEventSink, PrismaReadStore } from '../persistence/prisma-stores.js';
 import type { PoolState } from '../indexer/read-model.js';
 import { CONTRACT_NAMES } from '../chain/deployments.js';
+import { isSmartWallet } from '../wallets/smart-wallet.js';
 import type { ErrorReporter } from '../observability/errors.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { Metrics } from '../observability/metrics.js';
@@ -28,29 +29,38 @@ export function rpcPort(
   pageSize = 200,
   maxPages = 50,
 ): RpcPort {
+  const readEventGroup = async (startLedger: number, endLedger: number, contractIds: string[]): Promise<RawEvent[]> => {
+    const filters: { type: 'contract'; contractIds: string[] }[] = [];
+    for (let i = 0; i < contractIds.length; i += 5) filters.push({ type: 'contract', contractIds: contractIds.slice(i, i + 5) });
+    const out: RawEvent[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const res = await server.getEvents(cursor ? { cursor, filters, limit: pageSize } : { startLedger, endLedger: endLedger + 1, filters, limit: pageSize });
+      for (const e of res.events) {
+        out.push({
+          id: e.id, ledger: e.ledger, ledgerClosedAt: e.ledgerClosedAt, contractId: String(e.contractId ?? ''),
+          topic: e.topic.map((t) => t.toXDR('base64')), value: e.value.toXDR('base64'),
+        });
+      }
+      if (res.events.length < pageSize) return out;
+      if (!res.cursor) break;
+      cursor = res.cursor;
+    }
+    // Never advance the cursor past a range we did not drain: fail the tick instead of losing events (#87).
+    throw new Error(`getEvents page limit ${maxPages}x${pageSize} reached for ${startLedger}..${endLedger}; narrow INDEXER_BATCH_LEDGERS`);
+  };
   return {
     latestLedger: async () => (await server.getLatestLedger()).sequence,
     oldestLedger: async () => (await server.getHealth()).oldestLedger,
     getEvents: async (startLedger, endLedger, contractIds) => {
-      // Soroban RPC allows at most 5 contract ids per filter (and 5 filters).
-      const filters: { type: 'contract'; contractIds: string[] }[] = [];
-      for (let i = 0; i < contractIds.length; i += 5) filters.push({ type: 'contract', contractIds: contractIds.slice(i, i + 5) });
+      // Soroban RPC allows at most 5 contract ids per filter and 5 filters per request: 25 contracts. With users'
+      // smart wallets in the list (#263) there can be more, so each group of 25 is read separately and the results
+      // are merged back into event order (event ids sort by ledger, then position).
       const out: RawEvent[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; page < maxPages; page++) {
-        const res = await server.getEvents(cursor ? { cursor, filters, limit: pageSize } : { startLedger, endLedger: endLedger + 1, filters, limit: pageSize });
-        for (const e of res.events) {
-          out.push({
-            id: e.id, ledger: e.ledger, ledgerClosedAt: e.ledgerClosedAt, contractId: String(e.contractId ?? ''),
-            topic: e.topic.map((t) => t.toXDR('base64')), value: e.value.toXDR('base64'),
-          });
-        }
-        if (res.events.length < pageSize) return out;
-        if (!res.cursor) break;
-        cursor = res.cursor;
+      for (let g = 0; g < contractIds.length; g += 25) {
+        out.push(...(await readEventGroup(startLedger, endLedger, contractIds.slice(g, g + 25))));
       }
-      // Never advance the cursor past a range we did not drain: fail the tick instead of losing events (#87).
-      throw new Error(`getEvents page limit ${maxPages}x${pageSize} reached for ${startLedger}..${endLedger}; narrow INDEXER_BATCH_LEDGERS`);
+      return contractIds.length > 25 ? out.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)) : out;
     },
   };
 }
@@ -150,8 +160,30 @@ export async function affectedPools(s: Services, ev: DecodedEvent): Promise<bigi
   return [];
 }
 
+/**
+ * #263: a signer change the database cannot account for is an alert: a metric per reason and a warning that
+ * names the wallet (never the credential id). Runs after the event committed, so a replay never re-alerts.
+ */
+export async function alertSignerMismatches(
+  s: Pick<Services, 'prisma'>,
+  ev: DecodedEvent,
+  metrics?: Pick<Metrics, 'inc'>,
+): Promise<number> {
+  const found = await s.prisma.walletSignerMismatch.findMany({ where: { eventId: ev.id }, select: { reason: true, walletAddress: true } });
+  for (const m of found) {
+    metrics?.inc('wallet_signer_mismatch_total', { reason: m.reason });
+    console.warn(`[indexer] smart wallet signer mismatch ${m.reason} on ${m.walletAddress} at ledger ${ev.ledger}`);
+  }
+  return found.length;
+}
+
 export function startIndexer(s: Services, server: rpc.Server, intervalMs = 5000, metrics?: Metrics): { runner: Runner; indexer: Indexer } {
-  const ids = CONTRACT_NAMES.map((n) => s.deployments.contracts[n].id);
+  const coreIds = CONTRACT_NAMES.map((n) => s.deployments.contracts[n].id);
+  // #263: also read each user's passkey smart wallet, so signer changes made on-chain reach the database.
+  const ids = async (): Promise<string[]> => {
+    const wallets = await s.prisma.user.findMany({ where: { walletAddress: { startsWith: 'C' } }, select: { walletAddress: true } });
+    return [...coreIds, ...wallets.map((w) => w.walletAddress!).filter(isSmartWallet)];
+  };
   const producer = new NotificationProducer(s.prisma, async () => combineQuotes(await s.fx.quotes(), s.now()).rate, s.now);
   const indexer = new Indexer(
     rpcPort(server, s.env.INDEXER_EVENT_PAGE_SIZE, s.env.INDEXER_EVENT_MAX_PAGES),
@@ -159,12 +191,18 @@ export function startIndexer(s: Services, server: rpc.Server, intervalMs = 5000,
     s.env.INDEXER_START_LEDGER ?? (s.deployments.deployedAtLedger ? { from: s.deployments.deployedAtLedger } : 'oldest'),
     s.env.INDEXER_BATCH_LEDGERS,
     async (ev) => {
+      if (ev.contract === 'wallet') {
+        await alertSignerMismatches(s, ev, metrics);
+        return;
+      }
       for (const id of await affectedPools(s, ev)) s.previewCache.evictPool(id);
       await producer.onEvent(ev);
     },
     s.env.INDEXER_LAG_ALERT_LEDGERS, metrics,
     {
       retries: s.env.INDEXER_RETRIES,
+      minBatchLedgers: s.env.INDEXER_BATCH_MIN_LEDGERS,
+      batchTargetMs: s.env.INDEXER_BATCH_TARGET_MS,
       backoffBaseMs: s.env.INDEXER_RETRY_BASE_MS,
       backoffMaxMs: s.env.INDEXER_RETRY_MAX_MS,
       backoffJitter: s.env.INDEXER_RETRY_JITTER,

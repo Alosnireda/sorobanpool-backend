@@ -6,7 +6,10 @@ import { formatUsdc, toStroops } from '../common/money.js';
 import { ceilingPrice, type Tier } from '../pools/pricing.js';
 import { bigintOrUndefined, decodeEvent, eventPoolId, type RawEvent } from '../indexer/decode.js';
 import type { CursorStore, EventSink } from '../indexer/indexer.service.js';
-import type { ActivityEventRow, BondRow, CommitmentRow, DisputeRow, PoolRow, PoolState, ReadStore, ReputationTierRow } from '../indexer/read-model.js';
+import type {
+  ActivityEventRow, BondRow, CommitmentRow, DisputeRow, PasskeyLinkRow, PoolRow, PoolState, ReadStore, ReputationTierRow,
+  SignerMismatchRow, WalletSignerRow,
+} from '../indexer/read-model.js';
 import type { OtpRecord, OtpStore } from '../auth/otp.service.js';
 import type { SessionRecord, SessionStore } from '../auth/token.service.js';
 import type { UsageStore } from '../relayer/allowlist.js';
@@ -237,8 +240,16 @@ export class PrismaCursorStore implements CursorStore {
   async get(): Promise<number | undefined> {
     return (await this.db.indexerCursor.findUnique({ where: { id: this.id } }))?.lastLedger;
   }
-  async set(ledger: number): Promise<void> {
-    await this.db.indexerCursor.upsert({ where: { id: this.id }, create: { id: this.id, lastLedger: ledger }, update: { lastLedger: ledger } });
+  async set(ledger: number, batchSize?: number): Promise<void> {
+    const lastSuccessfulRun = new Date();
+    await this.db.indexerCursor.upsert({
+      where: { id: this.id },
+      create: { id: this.id, lastLedger: ledger, ...(batchSize === undefined ? {} : { batchSize }), lastSuccessfulRun },
+      update: { lastLedger: ledger, ...(batchSize === undefined ? {} : { batchSize }), lastSuccessfulRun },
+    });
+  }
+  async setBatchSize(batchSize: number): Promise<void> {
+    await this.db.$executeRaw`UPDATE "IndexerCursor" SET "batchSize" = ${batchSize} WHERE "id" = ${this.id}`;
   }
 }
 
@@ -328,7 +339,9 @@ export class PrismaReadStore implements ReadStore {
     // First sighting: link the off-chain hub details recorded when the pool was prepared.
     const pending = await this.db.pendingPool.findUnique({ where: { hubHash: r.hubHash } });
     const price = pending ? await this.currentPrice(pending.offerId, r) : '0';
-    const offer = pending ? await this.db.offer.findUnique({ where: { id: pending.offerId }, select: { category: true, deliveryAreas: true } }) : undefined;
+    // Issue #242: snapshot the offer's commercial terms and revision id at pool creation so later edits never alter running pools.
+    const offer = pending ? await this.db.offer.findUnique({ where: { id: pending.offerId }, select: { category: true, deliveryAreas: true, tiersNgn: true, tiersUsdc: true, moq: true, maxUnits: true, maxPerMember: true, leadTimeHours: true } }) : undefined;
+    const revision = pending ? await this.db.offerRevision.findFirst({ where: { offerId: pending.offerId }, orderBy: { createdAt: 'desc' }, select: { id: true } }) : undefined;
     const areas = Array.isArray(offer?.deliveryAreas) ? offer.deliveryAreas as { state?: string; lga?: string }[] : [];
     const area = areas[0];
     await this.db.pool.create({
@@ -339,6 +352,14 @@ export class PrismaReadStore implements ReadStore {
         fillDeadline: pending?.fillDeadline ?? new Date(0), shareSlug: pending?.shareSlug ?? `p${r.id}`,
         category: offer?.category ?? null, deliveryState: area?.state ?? null, deliveryLga: area?.lga ?? null,
         cluster: pending?.cluster ?? null,
+        tiersNgn: (offer?.tiersNgn ?? []) as Prisma.InputJsonValue,
+        tiersUsdc: (offer?.tiersUsdc ?? []) as Prisma.InputJsonValue,
+        moq: offer?.moq ?? 0,
+        maxUnits: offer?.maxUnits ?? 0,
+        maxPerMember: offer?.maxPerMember ?? 0,
+        leadTimeHours: offer?.leadTimeHours ?? 0,
+        deliveryTerms: (offer?.deliveryAreas ?? {}) as Prisma.InputJsonValue,
+        offerRevisionId: revision?.id ?? null,
         currentUnitPrice: price, ...data,
       },
     });
@@ -439,6 +460,49 @@ export class PrismaReadStore implements ReadStore {
         poolId: r.poolId, type: r.type, actor: r.actor ?? null, units: r.units ?? null, tier: r.tier ?? null,
         ledger: r.ledger, occurredAt: r.occurredAt, aggregate: r.aggregate,
       },
+    });
+  }
+
+  // ── Smart wallet signers (#263) ──────────────────────────────────────────
+
+  async walletOwner(walletAddress: string): Promise<{ userId: string } | undefined> {
+    const u = await this.db.user.findUnique({ where: { walletAddress }, select: { id: true } });
+    return u ? { userId: u.id } : undefined;
+  }
+
+  async passkeyLink(credentialId: string): Promise<PasskeyLinkRow | undefined> {
+    const p = await this.db.passkey.findUnique({
+      where: { credentialId },
+      select: { id: true, userId: true, onChainRemovedAt: true, user: { select: { walletAddress: true } } },
+    });
+    return p ? { passkeyId: p.id, userId: p.userId, userWalletAddress: p.user.walletAddress, onChainRemovedAt: p.onChainRemovedAt } : undefined;
+  }
+
+  async setPasskeyOnChainState(passkeyId: string, state: { removedAt: Date | null; ledger: number }): Promise<void> {
+    await this.db.passkey.update({ where: { id: passkeyId }, data: { onChainRemovedAt: state.removedAt, onChainLedger: state.ledger } });
+  }
+
+  async walletSigner(walletAddress: string, credentialId: string): Promise<WalletSignerRow | undefined> {
+    const w = await this.db.walletSigner.findUnique({ where: { walletAddress_credentialId: { walletAddress, credentialId } } });
+    return w
+      ? { walletAddress: w.walletAddress, credentialId: w.credentialId, active: w.active, addedLedger: w.addedLedger, removedLedger: w.removedLedger, lastEventLedger: w.lastEventLedger }
+      : undefined;
+  }
+
+  async saveWalletSigner(r: WalletSignerRow): Promise<void> {
+    const data = { active: r.active, addedLedger: r.addedLedger, removedLedger: r.removedLedger, lastEventLedger: r.lastEventLedger };
+    await this.db.walletSigner.upsert({
+      where: { walletAddress_credentialId: { walletAddress: r.walletAddress, credentialId: r.credentialId } },
+      create: { walletAddress: r.walletAddress, credentialId: r.credentialId, ...data },
+      update: data,
+    });
+  }
+
+  async saveSignerMismatch(r: SignerMismatchRow): Promise<void> {
+    await this.db.walletSignerMismatch.upsert({
+      where: { eventId_reason: { eventId: r.eventId, reason: r.reason } },
+      create: { walletAddress: r.walletAddress, credentialId: r.credentialId, reason: r.reason, eventId: r.eventId, ledger: r.ledger },
+      update: {},
     });
   }
 }

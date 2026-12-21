@@ -107,7 +107,7 @@ export async function startHarness(
   const attestor = Keypair.random();
   const store = new LocalObjectStore(mkdtempSync(join(tmpdir(), 'sp-evidence-')));
   const s = buildServices(env, db.prisma, deployments, { chain, attestor, store, otpRandom: undefined });
-  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(s), { logger: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(s), { logger: false, bodyParser: false });
   // Access logs are silent in tests unless a test captures them.
   configureHttp(app, env, { accessLog: opts.accessLog ?? (() => {}) });
   await app.init();

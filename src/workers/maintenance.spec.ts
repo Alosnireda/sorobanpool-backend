@@ -157,6 +157,9 @@ describe('expireStaleAnchorTransfers', () => {
     expect(oldStatus).toBe('EXPIRED');
     expect(freshStatus).toBe('PENDING');
     expect(completedStatus).toBe('COMPLETED');
+    expect(await h.s.prisma.anchorTransferTransition.findMany({ where: { transferId: 'old-1' } })).toMatchObject([
+      { fromStatus: 'PENDING', toStatus: 'EXPIRED', reason: 'transfer.expired' },
+    ]);
   });
 
   it('expires only pending transfers not others', async () => {

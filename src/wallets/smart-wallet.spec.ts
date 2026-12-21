@@ -98,3 +98,15 @@ describe('POST /v1/wallets/passkey', () => {
     expect(h.chain.paid.at(-1)).toEqual({ wallet: w.body.walletAddress, stroops: 1_000_000_000n });
   });
 });
+
+describe('credentialIdFromEventKey (#263)', () => {
+  it('turns the raw credential id bytes from a wallet event into the base64url Passkey id', async () => {
+    const { credentialIdFromEventKey } = await import('./smart-wallet.js');
+    const raw = Buffer.from([0, 1, 250, 255, 7]);
+    expect(credentialIdFromEventKey(new Uint8Array(raw))).toBe(raw.toString('base64url'));
+    expect(credentialIdFromEventKey('abc_-1')).toBe('abc_-1');
+    expect(credentialIdFromEventKey(new Uint8Array())).toBeNull();
+    expect(credentialIdFromEventKey(7)).toBeNull();
+    expect(credentialIdFromEventKey('not base64url!')).toBeNull();
+  });
+});

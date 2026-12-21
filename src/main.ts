@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { rpc } from '@stellar/stellar-sdk';
 import { AppModule } from './app/app.module.js';
 import { configureHttp } from './app/http-setup.js';
 import { buildServices } from './app/services.js';
@@ -12,6 +11,7 @@ import { createPrisma, ReadReplicaClient } from './persistence/prisma-stores.js'
 import { installShutdown } from './app/shutdown.js';
 import { closeRedis } from './health/redis.js';
 import { Metrics } from './observability/metrics.js';
+import { createFailoverRpcServer } from './chain/rpc-pool.js';
 import { startDailyReconcile, startFxRefresh, startIndexer, startKeeper, startMaintenance, startNotifier, startTtlKeeper, type Runner } from './workers/runners.js';
 import { initializeTracing, instrumentRpcServer } from './observability/tracing.js';
 import { validateEventRegistry } from './indexer/decode.js';
@@ -38,12 +38,12 @@ async function bootstrap(): Promise<void> {
   });
   const metrics = new Metrics();
   const services = buildServices(env, prisma, loadDeployments(env.DEPLOYMENTS_FILE), {
-    tracer: tracing?.tracer, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total'), replica,
+    tracer: tracing?.tracer, metrics, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total'), replica,
   });
 
   const runners: Runner[] = [];
   if (env.ROLE === 'indexer' || env.INDEXER_EMBEDDED) {
-    runners.push(startIndexer(services, instrumentRpcServer(new rpc.Server(env.RPC_URL, { allowHttp: env.RPC_URL.startsWith('http://') }), tracing?.tracer), 5000, metrics).runner);
+    runners.push(startIndexer(services, createFailoverRpcServer(env.RPC_URL, { tracer: tracing?.tracer, metrics }), 5000, metrics).runner);
     console.log('indexer started');
   }
   if (env.ROLE === 'worker' || env.KEEPER_EMBEDDED) {
@@ -56,7 +56,7 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics));
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics), { bodyParser: false });
   configureHttp(app, env, { tracer: tracing?.tracer });
   // SIGTERM: stop accepting requests and drain in-flight ones, stop schedulers, then close the database and Redis (#145).
   installShutdown({ closeHttp: () => app.close(), runners, disconnect, closeRedis, shutdownTracing: tracing?.shutdown });

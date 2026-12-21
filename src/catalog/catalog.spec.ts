@@ -1,6 +1,6 @@
 import { canonicalJson } from '../common/canonical-json.js';
 import { offerHash, type OfferTerms } from './offer.js';
-import { validateOffer, findBannedKeyword, type OfferDraft, computeCategoryMedians, isPriceOutlier, ALLOWED_CATEGORIES, CATEGORIES } from './offer-validation.js';
+import { validateOffer, findBannedKeyword, type OfferDraft, computeCategoryMedians, isPriceOutlier, ALLOWED_CATEGORIES, CATEGORIES, MAX_IMAGES } from './offer-validation.js';
 import { combineQuotes, convertTiers, FxDivergenceError, ngnToStroops } from '../fx/fx.js';
 import { loadEnv } from '../config/env.js';
 
@@ -38,6 +38,7 @@ describe('canonical JSON and offer hash', () => {
     const h = offerHash(base);
     expect(h).toMatch(/^[0-9a-f]{64}$/);
     expect(offerHash({ ...base })).toBe(h);
+    expect(offerHash({ ...base, startsAt: new Date('2026-10-01T00:00:00Z') })).not.toBe(h);
     expect(offerHash({ ...base, moq: 11 })).not.toBe(h);
     expect(offerHash({ ...base, tiers: [{ minUnits: 10, unitPrice: 6n }] })).not.toBe(h);
   });
@@ -64,6 +65,22 @@ describe('offer validation', () => {
     
     const r2 = validateOffer(draft({ images: ['a.webp', 'b.webp'] }), now);
     expect(r2.errors).toEqual([]);
+  });
+
+  // Issue #245: Boundary tests for the configurable image count limit
+  it('allows up to MAX_IMAGES images and rejects more', () => {
+    const atLimit = validateOffer(draft({ images: Array.from({ length: MAX_IMAGES }, (_, i) => `${i}.webp`) }), now);
+    expect(atLimit.errors).toEqual([]);
+    const over = validateOffer(draft({ images: Array.from({ length: MAX_IMAGES + 1 }, (_, i) => `${i}.webp`) }), now);
+    expect(over.errors.join('|')).toMatch(/at most/);
+  });
+
+  // Issue #240: equal or increasing tier prices are rejected and the offending tier is named
+  it('rejects equal or increasing tier prices and names the offending tier (#240)', () => {
+    const equal = validateOffer(draft({ tiers: [{ minUnits: 100, unitPrice: 10n }, { minUnits: 200, unitPrice: 10n }] }), now);
+    expect(equal.errors.join('|')).toMatch(/tier 2: price must strictly decrease/);
+    const increasing = validateOffer(draft({ tiers: [{ minUnits: 100, unitPrice: 10n }, { minUnits: 200, unitPrice: 12n }] }), now);
+    expect(increasing.errors.join('|')).toMatch(/tier 2: price must strictly decrease/);
   });
   
   it('rejects bad tiers, photos, category, brand and validity', () => {

@@ -7,9 +7,10 @@ import { assertNetworkPassphraseMatches, type ContractName, contractId, type Dep
 import { credentialAddress, inspectUserTx, simulationResources, type SimulationResources } from './inspect.js';
 import { SimulationCache } from './sim-cache.js';
 import { extendTtl, instanceAndCodeKeys, needsExtension, ttlStatus } from './ttl.js';
-import { instrumentRpcServer } from '../observability/tracing.js';
 import { requestHeaders } from '../observability/request-context.js';
 import type { Tracer } from '../observability/tracing.js';
+import type { Metrics } from '../observability/metrics.js';
+import { createFailoverRpcServer } from './rpc-pool.js';
 
 export const MAX_FEE_STROOPS = 50_000_000; // 5 XLM: a hard ceiling per sponsored transaction
 const AUTH_VALID_LEDGERS = 60; // ~5 minutes

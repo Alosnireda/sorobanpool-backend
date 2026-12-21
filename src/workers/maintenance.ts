@@ -218,22 +218,39 @@ export interface AnchorTransferExpireResult {
  * Transfers that complete after expiry are flagged for manual review by setting a flag in their metadata.
  */
 export async function expireStaleAnchorTransfers(
-  prisma: Pick<PrismaClient, 'anchorTransfer'>, now: Date, expiryMinutes: number,
+  prisma: Pick<PrismaClient, '$transaction'>, now: Date, expiryMinutes: number,
 ): Promise<AnchorTransferExpireResult> {
   const cutoff = new Date(now.getTime() - expiryMinutes * 60_000);
-
-  const expiredCount = await prisma.anchorTransfer.updateMany({
-    where: {
-      status: 'PENDING',
-      createdAt: { lte: cutoff },
-    },
-    data: {
-      status: 'EXPIRED',
-    },
-  });
+  const batchSize = 500;
+  let expiredCount = 0;
+  for (let batch = 0; batch < 20; batch++) {
+    const result = await prisma.$transaction(async (tx) => {
+      const transfers = await tx.anchorTransfer.findMany({
+        where: { status: 'PENDING', createdAt: { lte: cutoff } },
+        select: { id: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: batchSize,
+      });
+      let expired = 0;
+      for (const transfer of transfers) {
+        const updated = await tx.anchorTransfer.updateMany({
+          where: { id: transfer.id, status: 'PENDING' },
+          data: { status: 'EXPIRED' },
+        });
+        if (updated.count !== 1) continue;
+        await tx.anchorTransferTransition.create({
+          data: { transferId: transfer.id, fromStatus: 'PENDING', toStatus: 'EXPIRED', reason: 'transfer.expired' },
+        });
+        expired++;
+      }
+      return { found: transfers.length, expired };
+    });
+    expiredCount += result.expired;
+    if (result.found < batchSize) break;
+  }
 
   return {
-    expired: expiredCount.count,
+    expired: expiredCount,
     flaggedForReview: 0,
   };
 }

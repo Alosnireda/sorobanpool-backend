@@ -227,13 +227,28 @@ erDiagram
         String userId
         String kind
         String anchor
-        String anchorTxId
+        String? anchorTxId
         Decimal amountNgn
         Decimal amountUsdc
         String status
         BigInt poolId
         DateTime createdAt
         DateTime updatedAt
+    }
+    AnchorTransferTransition {
+        String id
+        String transferId
+        String? fromStatus
+        String toStatus
+        String reason
+        DateTime createdAt
+    }
+    AnchorWebhookEvent {
+        String id
+        String anchor
+        String eventId
+        String transferId
+        DateTime createdAt
     }
     FxQuote {
         String id
@@ -331,6 +346,8 @@ erDiagram
     User |o--|| TraderProfile : ""
     User |o--|| SupplierProfile : ""
     Offer }o--|| OfferRevision : ""
+    AnchorTransfer ||--o{ AnchorTransferTransition : ""
+    AnchorTransfer ||--o{ AnchorWebhookEvent : ""
 ```
 
 <!-- ERD:END -->
@@ -340,8 +357,8 @@ erDiagram
 External providers (KYC/KYB vendors, the naira anchor, the SMS gateway) are untrusted inputs. Any inbound callback
 must be signature-verified over the raw body, timestamp-bounded, and replay-protected before a field is trusted; the
 shared contract, the per-provider table and published test vectors are in
-[docs/webhook-security.md](webhook-security.md). The KYC port is call-only today and the anchor is the in-process
-mock, so the callback routes there are listed as planned.
+[docs/webhook-security.md](webhook-security.md). The mock anchor has a signed, replay-bounded callback route on
+non-production networks; licensed-anchor and KYC vendor callback adapters remain planned.
 
 ## Decisions
 Decisions are recorded in [docs/decisions/](decisions/).

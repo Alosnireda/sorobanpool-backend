@@ -21,6 +21,8 @@ import { createVerificationProvider, type VerificationProvider } from '../verifi
 import { ResilientSmsSender } from '../notifications/dispatcher.js';
 import { Attestor } from '../verification/attestor.js';
 import type { Tracer } from '../observability/tracing.js';
+import type { Metrics } from '../observability/metrics.js';
+import { createFailoverRpcServer } from '../chain/rpc-pool.js';
 
 export const SERVICES = Symbol('SERVICES');
 
@@ -31,7 +33,7 @@ export interface FxProvider {
   quotes(): Promise<FxSourceQuote[]>;
 }
 
-/** Dev/testnet FX: fixed rates from FX_STATIC. A real provider must query at least two independent sources. */
+/** Dev/testnet FX: fixed rates from FX_STATIC. A live provider keeps divergence checks on every usable quote. */
 export class StaticFxProvider implements FxProvider {
   constructor(private readonly rates: number[]) {}
   async quotes(): Promise<FxSourceQuote[]> {
@@ -78,8 +80,10 @@ export interface Services {
   scanner: MalwareScanner;
   /** Shared by the public preview route and the indexer so applied events can evict stale pages. */
   previewCache: PoolPreviewCache;
+  rpcMetrics?: Metrics;
   /** Undefined on mainnet/production: naira rails need a licensed anchor (brief section 17) and there is none yet. */
   anchor?: AnchorProvider & { confirmDeposit?(id: string): Promise<unknown> };
+  anchorWebhookSecrets?: string[];
   now: () => Date;
 }
 
@@ -97,6 +101,7 @@ export interface BuildOverrides {
   tracer?: Tracer;
   /** Fired for each attestation that trips the spike alert (#130); the API counts it in /metrics. */
   onAttestorSpike?: () => void;
+  metrics?: Metrics;
   secrets?: SecretCache;
   /** Override the read replica; pass `null` to disable even when DATABASE_REPLICA_URL is set (tests). */
   replica?: ReadReplicaClient | null;
@@ -119,12 +124,15 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
   const offMainnet = env.NODE_ENV !== 'production' && env.STELLAR_NETWORK !== 'mainnet';
   const fxNames = env.FX_SOURCES.split(',').map((x) => x.trim()).filter(Boolean);
   if (!o.fx && !fxNames.length && env.NODE_ENV === 'production') throw new Error('FX_SOURCES is required in production: static rates would price real money');
-  const fx = o.fx ?? (fxNames.length ? new LiveFxProvider(fxNames) : new StaticFxProvider(env.FX_STATIC.split(',').map(Number).filter((n) => n > 0)));
+  const fx = o.fx ?? (fxNames.length ? new LiveFxProvider(fxNames, {
+    onFallback: (source) => o.metrics?.inc('fx_fallback_uses_total', { source }),
+  }) : new StaticFxProvider(env.FX_STATIC.split(',').map(Number).filter((n) => n > 0)));
   const sms = o.sms ?? new ResilientSmsSender(new ConsoleSmsSender(env.OTP_DEV_ECHO));
   const services: Services = {
     sms,
     reporter: o.reporter ?? createReporter(env.SENTRY_DSN, env.NODE_ENV),
     env, prisma, deployments, chain, attestor, now,
+    ...(o.metrics ? { rpcMetrics: o.metrics } : {}),
     replica: o.replica !== undefined ? o.replica ?? new ReadReplicaClient(null) : new ReadReplicaClient(null),
     scanner: o.scanner ?? createScanner(env),
     store: o.store ?? (env.OBJECT_STORE === 's3'
@@ -142,6 +150,12 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
     kyc: o.kyc ?? createVerificationProvider(env.KYC_PROVIDER, env.NODE_ENV),
     pii: new PiiCipher(secrets.get(env.ENCRYPTION_KEY_ID)),
   };
+  if (env.ANCHOR_WEBHOOK_SECRET_REF) {
+    services.anchorWebhookSecrets = [
+      secrets.get(env.ANCHOR_WEBHOOK_SECRET_REF),
+      ...(env.ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF ? [secrets.get(env.ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF)] : []),
+    ];
+  }
   // The anchor reads services.fx at call time, so a replaced provider (tests, a future live source) is honoured.
   if (offMainnet) services.anchor = new MockAnchor(prisma, { quotes: () => services.fx.quotes() }, { pay: (w, s) => chain.payUsdc(w, s) }, now);
   return services;

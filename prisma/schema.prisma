@@ -20,6 +20,7 @@ enum OfferStatus {
   LIVE
   EXPIRED
   TAKEN_DOWN
+  ARCHIVED
 }
 
 model User {
@@ -58,7 +59,43 @@ model Passkey {
   label        String?
   lastUsedAt   DateTime?
   createdAt    DateTime  @default(now())
+  /// Set when the user's smart wallet emitted `key_rm` for this credential (#263): it can no longer sign on-chain.
+  onChainRemovedAt DateTime?
+  /// Ledger of the last `key_add` / `key_rm` seen for this credential.
+  onChainLedger    Int?
   user         User      @relation(fields: [userId], references: [id])
+}
+
+/// The signer set of each passkey smart wallet as the chain reports it (`wallet.key_add` / `wallet.key_rm`, #263).
+model WalletSigner {
+  walletAddress   String
+  /// base64url credential id, the same encoding as Passkey.credentialId.
+  credentialId    String
+  active          Boolean
+  addedLedger     Int?
+  removedLedger   Int?
+  lastEventLedger Int
+  updatedAt       DateTime @updatedAt
+
+  @@id([walletAddress, credentialId])
+  @@index([credentialId])
+}
+
+/// A signer change the database cannot account for (#263). Raised as an alert; resolved by an operator.
+/// reason: UNKNOWN_SIGNER_ADDED | FOREIGN_SIGNER_ADDED | UNKNOWN_SIGNER_REMOVED | WALLET_NOT_LINKED
+model WalletSignerMismatch {
+  id            String    @id @default(cuid())
+  walletAddress String
+  credentialId  String
+  reason        String
+  eventId       String
+  ledger        Int
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+
+  @@unique([eventId, reason])
+  @@index([walletAddress])
+  @@index([resolvedAt])
 }
 
 /// One-shot WebAuthn challenge (registration is bound to a user; usernameless login is not).
@@ -150,15 +187,18 @@ model Offer {
   maxPerMember     Int
   leadTimeHours    Int
   deliveryAreas    Json
+  startsAt         DateTime    @default(now())
   validUntil       DateTime
   offerHash        String
   status           OfferStatus @default(DRAFT)
+  archivedAt       DateTime?
   priceOutlierFlag Boolean     @default(false)
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
   revisions        OfferRevision[]
 
   @@index([status, category])
+  @@index([status, startsAt, validUntil])
   @@index([priceOutlierFlag, status])
 }
 
@@ -219,6 +259,15 @@ model Pool {
   deliveryState   String?
   deliveryLga     String?
   cluster         String?
+  /// Issue #242: snapshot of the offer's commercial terms captured at pool creation, so edits to the offer never alter running pools.
+  tiersNgn         Json?
+  tiersUsdc        Json?
+  moq              Int      @default(0)
+  maxUnits         Int      @default(0)
+  maxPerMember     Int      @default(0)
+  leadTimeHours    Int      @default(0)
+  deliveryTerms    Json?
+  offerRevisionId  String?
 
   @@index([state, fillDeadline])
   @@index([state, id])
@@ -317,17 +366,43 @@ model Bond {
 }
 
 model AnchorTransfer {
-  id         String   @id
-  userId     String
-  kind       String
+  id          String                      @id
+  userId      String
+  kind        String
+  anchor      String
+  anchorTxId  String
+  amountNgn   Decimal?                    @db.Decimal(38, 2)
+  amountUsdc  Decimal?                    @db.Decimal(38, 7)
+  status      String
+  poolId      BigInt?
+  createdAt   DateTime                    @default(now())
+  updatedAt   DateTime                    @updatedAt
+  transitions AnchorTransferTransition[]
+  webhookEvents AnchorWebhookEvent[]
+}
+
+model AnchorTransferTransition {
+  id         String         @id @default(cuid())
+  transferId String
+  fromStatus String?
+  toStatus   String
+  reason     String
+  createdAt  DateTime       @default(now())
+  transfer   AnchorTransfer @relation(fields: [transferId], references: [id])
+
+  @@index([transferId, createdAt])
+}
+
+model AnchorWebhookEvent {
+  id         String         @id @default(cuid())
   anchor     String
-  anchorTxId String
-  amountNgn  Decimal? @db.Decimal(38, 2)
-  amountUsdc Decimal? @db.Decimal(38, 7)
-  status     String
-  poolId     BigInt?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  eventId    String
+  transferId String
+  createdAt  DateTime       @default(now())
+  transfer   AnchorTransfer @relation(fields: [transferId], references: [id])
+
+  @@unique([anchor, eventId])
+  @@index([transferId, createdAt])
 }
 
 model FxQuote {
@@ -357,9 +432,11 @@ model ChainEvent {
 }
 
 model IndexerCursor {
-  id         String   @id
-  lastLedger Int
-  updatedAt  DateTime @updatedAt
+  id                String   @id
+  lastLedger        Int
+  batchSize         Int?
+  lastSuccessfulRun DateTime?
+  updatedAt         DateTime @updatedAt
 }
 
 model Notification {

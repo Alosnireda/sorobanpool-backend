@@ -82,7 +82,10 @@ export class PoolsController {
     const pool = await this.s.prisma.pool.findUnique({ where: { id } });
     if (!pool) throw new NotFoundException('pool not found');
     const offer = await this.s.prisma.offer.findUnique({ where: { id: pool.offerId } });
-    const tiers = offer ? tiersUsdcFromJson(offer.tiersUsdc) : [];
+    // Issue #242: read terms from the pool snapshot so offer edits never alter a running pool.
+    const tiers = pool.tiersUsdc ? tiersUsdcFromJson(pool.tiersUsdc) : (offer ? tiersUsdcFromJson(offer.tiersUsdc) : []);
+    const moq = pool.moq ?? offer?.moq;
+    const maxUnits = pool.maxUnits ?? offer?.maxUnits;
     const members = await this.s.prisma.commitment.count({ where: { poolId: id, units: { gt: 0 } } });
     const rate = await this.latestRate();
     const first = tiers[0];
@@ -93,10 +96,10 @@ export class PoolsController {
       view: {
         id: pool.id.toString(), state: pool.state, shareSlug: pool.shareSlug, offerId: pool.offerId, organizer: pool.organizerAddress, supplier: pool.supplierAddress,
         hub: { address: pool.hubAddress, contact: pool.hubContact }, pickupWindow: pool.pickupWindow, fillDeadline: pool.fillDeadline,
-        totalUnits: pool.totalUnits, receivedUnits: pool.receivedUnits, moq: offer?.moq ?? null, maxUnits: offer?.maxUnits ?? null, members,
+        totalUnits: pool.totalUnits, receivedUnits: pool.receivedUnits, moq: moq ?? null, maxUnits: maxUnits ?? null, members,
         ngnPerUsd: rate ?? null,
         filledAt: pool.filledAt,
-        progressPct: offer && offer.moq > 0 ? Math.min(100, Math.floor((pool.totalUnits * 100) / offer.moq)) : 0,
+        progressPct: moq && moq > 0 ? Math.min(100, Math.floor((pool.totalUnits * 100) / moq)) : 0,
         currentUnitPriceUsdc: price.toString(), currentUnitPriceNaira: rate ? naira(((price * BigInt(Math.round(rate * 1e6))) / 10_000_000n / 1_000_000n)) : null,
         nextBreak: next ? { minUnits: next.minUnits, unitsToGo: next.minUnits - pool.totalUnits, unitPriceUsdc: next.unitPrice.toString() } : null,
         tiersUsdc: tiers.map((t) => ({ minUnits: t.minUnits, unitPrice: t.unitPrice.toString() })),
@@ -118,13 +121,15 @@ export class PoolsController {
     const membersById = new Map(counts.map((c) => [c.poolId, c._count._all]));
     return rows.map((p) => {
       const offer = offerById.get(p.offerId);
-      const tiers = offer ? tiersUsdcFromJson(offer.tiersUsdc) : [];
+      // Issue #242: read terms from the pool snapshot so offer edits never alter a running pool.
+      const tiers = p.tiersUsdc ? tiersUsdcFromJson(p.tiersUsdc) : (offer ? tiersUsdcFromJson(offer.tiersUsdc) : []);
+      const moq = p.moq ?? offer?.moq;
       const first = tiers[0];
       const price = first ? ceilingPrice(tiers, p.totalUnits) : 0n;
       return {
         id: p.id.toString(), state: p.state, organizer: p.organizerAddress, supplier: p.supplierAddress, shareSlug: p.shareSlug,
-        offerId: p.offerId, totalUnits: p.totalUnits, moq: offer?.moq ?? null,
-        members: membersById.get(p.id) ?? 0, progressPct: offer && offer.moq > 0 ? Math.min(100, Math.floor((p.totalUnits * 100) / offer.moq)) : 0,
+        offerId: p.offerId, totalUnits: p.totalUnits, moq: moq ?? null,
+        members: membersById.get(p.id) ?? 0, progressPct: moq && moq > 0 ? Math.min(100, Math.floor((p.totalUnits * 100) / moq)) : 0,
         fillDeadline: p.fillDeadline, title: offer?.title ?? null, unitLabel: offer?.unitLabel ?? null,
         currentUnitPriceNaira: rate ? naira(((price * BigInt(Math.round(rate * 1e6))) / 10_000_000n / 1_000_000n)) : null,
         hub: p.hubAddress, category: p.category, deliveryState: p.deliveryState, deliveryLga: p.deliveryLga, cluster: p.cluster,

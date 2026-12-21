@@ -1,5 +1,6 @@
 import type { DecodedEvent } from './decode.js';
-import { activityFromEvent, type BondRow, type PoolRow, type PoolState, type ReadStore } from './read-model.js';
+import { activityFromEvent, type BondRow, type PoolRow, type PoolState, type ReadStore, type SignerMismatchReason } from './read-model.js';
+import { credentialIdFromEventKey } from '../wallets/smart-wallet.js';
 
 type Handler = (ev: DecodedEvent, s: ReadStore) => Promise<void>;
 
@@ -145,6 +146,8 @@ export const HANDLERS: Record<string, Handler> = {
       slashRequested: b.slashRequested + requested, slashActual: b.slashActual + actual, lastEventLedger: ev.ledger,
     });
   },
+  'wallet.key_add': (ev, s) => projectSignerChange(ev, s, true),
+  'wallet.key_rm': (ev, s) => projectSignerChange(ev, s, false),
   'rep.rep_upd': async (ev, s) => {
     const [role, , tier] = tuple(ev.data);
     const subject = String(ev.key);
@@ -160,8 +163,6 @@ export const HANDLERS: Record<string, Handler> = {
 export const IGNORED_EVENTS: ReadonlySet<string> = new Set([
   'config.params', 'config.paused', 'config.unpaused', 'config.upgraded',
   'registry.user_reg', 'registry.user_att', 'registry.user_rev', 'registry.user_sus', 'registry.user_uns',
-  // Emitted by each user's own passkey wallet, which the indexer does not subscribe to (contracts ADR 0006).
-  'wallet.key_add', 'wallet.key_rm',
 ]);
 
 /**

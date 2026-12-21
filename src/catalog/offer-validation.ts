@@ -3,6 +3,9 @@ import type { Tier } from '../pools/pricing.js';
 export const MAX_TIERS = 5;
 export const MAX_VALIDITY_DAYS = 14;
 export const MIN_PHOTOS = 2;
+export const MAX_IMAGES = 10;
+/** Total bytes allowed for an offer's images; configurable ops limit to stop image hoarding. */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** Prices more than this multiple away from the category median are flagged for human review. */
 export const PRICE_OUTLIER_FACTOR = 3;
 
@@ -53,6 +56,7 @@ export interface OfferDraft {
   maxUnits: number;
   maxPerMember: number;
   leadTimeHours: number;
+  startsAt?: Date;
   validUntil: Date;
 }
 
@@ -112,6 +116,11 @@ export function validateOffer(
   if (!options?.isDraft && draft.images.length < MIN_PHOTOS) {
     errors.push(`at least ${MIN_PHOTOS} photos are required`);
   }
+
+  // Issue #245: Cap the number of images per offer (drafts and publishes alike)
+  if (draft.images.length > MAX_IMAGES) {
+    errors.push(`at most ${MAX_IMAGES} images are allowed per offer`);
+  }
   
   if (!draft.unitLabel.trim()) errors.push('unit label is required (e.g. "50kg bag")');
   if (draft.branded && !draft.brand?.trim()) errors.push('brand is required for branded goods');
@@ -121,8 +130,11 @@ export function validateOffer(
   }
   
   // Issue #69: Enforce MAX_VALIDITY_DAYS maximum
-  const days = (draft.validUntil.getTime() - now.getTime()) / 86_400_000;
-  if (days <= 0) errors.push('validUntil must be in the future');
+  const startsAt = draft.startsAt?.getTime();
+  if (startsAt !== undefined && !Number.isFinite(startsAt)) errors.push('startsAt must be a valid date');
+  const effectiveStart = Math.max(now.getTime(), startsAt !== undefined && Number.isFinite(startsAt) ? startsAt : now.getTime());
+  const days = (draft.validUntil.getTime() - effectiveStart) / 86_400_000;
+  if (days <= 0) errors.push(draft.startsAt && startsAt !== undefined && startsAt > now.getTime() ? 'validUntil must be after startsAt' : 'validUntil must be in the future');
   if (days > MAX_VALIDITY_DAYS) errors.push(`offers are valid for at most ${MAX_VALIDITY_DAYS} days`);
 
   const banned = findBannedKeyword(`${draft.title} ${draft.description} ${draft.brand ?? ''}`);

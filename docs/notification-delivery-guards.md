@@ -63,3 +63,7 @@ behaviour" is really "how SMS delivery is throttled and deferred".
 Two guards are independent and must not be conflated: **critical** controls whether a user can opt out, and
 **quiet-hours exempt** controls whether a message may wake someone up. `ready_for_pickup` is both; `joined` is
 critical but deferred after 21:00.
+
+## Template versioning
+
+Notification templates are versioned (`CURRENT_TEMPLATE_VERSION` and `TEMPLATE_VERSIONS` in `src/notifications/templates.ts`). Every queued `Notification` row stores its `templateVersion` at enqueue time so in-flight or deferred messages continue to render with the template version that was active when they were queued, even after copy updates are deployed.

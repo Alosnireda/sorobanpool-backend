@@ -282,15 +282,28 @@ model Dispute {
 
 /// kind: DELIVERY | DISPUTE | WAYBILL
 model Evidence {
-  id        String   @id @default(cuid())
-  ownerId   String
-  poolId    BigInt?
-  disputeId BigInt?
-  kind      String
-  objectKey String
-  sha256    String
-  mime      String
-  createdAt DateTime @default(now())
+  id           String   @id @default(cuid())
+  ownerId      String
+  poolId       BigInt?
+  disputeId    BigInt?
+  kind         String
+  objectKey    String
+  sha256       String
+  mime         String
+  declaredSize Int?
+  createdAt    DateTime @default(now())
+}
+
+model EvidenceAccessLog {
+  id         String   @id @default(cuid())
+  arbiterId  String
+  evidenceId String
+  disputeId  BigInt?
+  accessedAt DateTime @default(now())
+
+  @@index([evidenceId, accessedAt])
+  @@index([disputeId, accessedAt])
+  @@index([arbiterId, accessedAt])
 }
 
 model Bond {
@@ -350,12 +363,13 @@ model IndexerCursor {
 }
 
 model Notification {
-  id       String    @id @default(cuid())
-  userId   String
-  channel  String
-  template String
-  payload  Json
-  status   String
+  id              String    @id @default(cuid())
+  userId          String
+  channel         String
+  template        String
+  templateVersion Int       @default(1)
+  payload         Json
+  status          String
   sentAt   DateTime?
   /// Not sent before this time (quiet hours, retry backoff).
   runAfter  DateTime  @default(now())

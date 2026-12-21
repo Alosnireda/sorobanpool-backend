@@ -9,10 +9,101 @@ export const SIGNED_URL_TTL_SECONDS = 300;
 export const KYB_DOCUMENT_KINDS = ['KYB_CAC_CERTIFICATE', 'KYB_PROOF_OF_ADDRESS', 'KYB_DIRECTOR_ID'] as const;
 export const KYB_ALLOWED_MIME = ['application/pdf', 'image/jpeg', 'image/png'] as const;
 
+export class UploadSizeMismatchError extends Error {
+  readonly code = 'UPLOAD_SIZE_MISMATCH' as const;
+  constructor(
+    readonly declaredBytes: number,
+    readonly receivedBytes: number,
+  ) {
+    super(`declared upload size ${declaredBytes} bytes does not match received ${receivedBytes} bytes`);
+    this.name = 'UploadSizeMismatchError';
+  }
+}
+
+export function assertDeclaredUploadSize(declaredBytes: number | null | undefined, receivedBytes: number): void {
+  if (declaredBytes != null && declaredBytes !== receivedBytes) {
+    throw new UploadSizeMismatchError(declaredBytes, receivedBytes);
+  }
+}
+
 export function validateUpload(mime: string, sizeBytes: number): string | null {
   if (!(ALLOWED_MIME as readonly string[]).includes(mime)) return `file type ${mime} is not allowed`;
   if (sizeBytes <= 0 || sizeBytes > MAX_EVIDENCE_BYTES) return `file must be between 1 byte and ${MAX_EVIDENCE_BYTES / 1024 / 1024} MB`;
   return null;
+}
+
+export interface VideoLimits {
+  maxDurationSeconds: number;
+  maxBitrateBps: number;
+  maxBytes: number;
+}
+
+export const DEFAULT_VIDEO_LIMITS: VideoLimits = {
+  maxDurationSeconds: 120,
+  maxBitrateBps: 2_500_000,
+  maxBytes: MAX_EVIDENCE_BYTES,
+};
+
+export function readVideoLimits(env: Record<string, string | undefined> = process.env): VideoLimits {
+  const num = (key: string, fallback: number): number => {
+    const raw = env[key];
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  return {
+    maxDurationSeconds: num('EVIDENCE_VIDEO_MAX_DURATION_SECONDS', DEFAULT_VIDEO_LIMITS.maxDurationSeconds),
+    maxBitrateBps: num('EVIDENCE_VIDEO_MAX_BITRATE_BPS', DEFAULT_VIDEO_LIMITS.maxBitrateBps),
+    maxBytes: num('EVIDENCE_VIDEO_MAX_BYTES', DEFAULT_VIDEO_LIMITS.maxBytes),
+  };
+}
+
+export interface VideoProbeResult {
+  durationSeconds: number;
+  bitrateBps?: number;
+}
+
+export type VideoProbeFn = (bytes: Uint8Array) => Promise<VideoProbeResult>;
+
+export type VideoValidationResult =
+  | { ok: true; durationSeconds: number; bitrateBps: number }
+  | { ok: false; code: 'VIDEO_PROBE_FAILED' | 'VIDEO_LIMIT_EXCEEDED'; message: string };
+
+/** Validate video evidence size, duration, and bitrate; fails closed if probing fails. */
+export async function validateVideoEvidence(
+  bytes: Uint8Array,
+  probe: VideoProbeFn,
+  limits: Partial<VideoLimits> = {},
+): Promise<VideoValidationResult> {
+  const cfg: VideoLimits = { ...DEFAULT_VIDEO_LIMITS, ...limits };
+  if (bytes.byteLength <= 0 || bytes.byteLength > cfg.maxBytes) {
+    return { ok: false, code: 'VIDEO_LIMIT_EXCEEDED', message: `video exceeds maximum size of ${cfg.maxBytes} bytes` };
+  }
+  let probed: VideoProbeResult;
+  try {
+    probed = await probe(bytes);
+  } catch {
+    return { ok: false, code: 'VIDEO_PROBE_FAILED', message: 'video metadata probe failed' };
+  }
+  if (!Number.isFinite(probed.durationSeconds) || probed.durationSeconds <= 0) {
+    return { ok: false, code: 'VIDEO_PROBE_FAILED', message: 'video duration could not be determined' };
+  }
+  if (probed.durationSeconds > cfg.maxDurationSeconds) {
+    return {
+      ok: false,
+      code: 'VIDEO_LIMIT_EXCEEDED',
+      message: `video duration ${probed.durationSeconds}s exceeds maximum ${cfg.maxDurationSeconds}s`,
+    };
+  }
+  const bitrateBps = probed.bitrateBps ?? Math.round((bytes.byteLength * 8) / probed.durationSeconds);
+  if (!Number.isFinite(bitrateBps) || bitrateBps > cfg.maxBitrateBps) {
+    return {
+      ok: false,
+      code: 'VIDEO_LIMIT_EXCEEDED',
+      message: `video bitrate ${bitrateBps} bps exceeds maximum ${cfg.maxBitrateBps} bps`,
+    };
+  }
+  return { ok: true, durationSeconds: probed.durationSeconds, bitrateBps };
 }
 
 /** sha256 of the stored bytes; the hash goes on-chain, the bytes stay in access-controlled storage. */

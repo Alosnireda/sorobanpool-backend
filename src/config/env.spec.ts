@@ -75,4 +75,15 @@ describe('loadEnv (#314)', () => {
     expect(env.ROLE).toBe('api');
     expect(env.STELLAR_NETWORK).toBe('testnet');
   });
+
+  it('accepts distinct comma-separated Soroban RPC endpoints', () => {
+    const env = loadEnv({ ...base(), RPC_URL: 'https://primary.example.com, https://backup.example.com' });
+    expect(env.RPC_URL).toBe('https://primary.example.com, https://backup.example.com');
+  });
+
+  it('rejects invalid or repeated Soroban RPC endpoints', () => {
+    for (const RPC_URL of ['https://primary.example.com,not-a-url', 'https://primary.example.com, https://primary.example.com']) {
+      expect(() => loadEnv({ ...base(), RPC_URL })).toThrow(/RPC_URL/);
+    }
+  });
 });

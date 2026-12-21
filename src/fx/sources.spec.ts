@@ -1,4 +1,6 @@
 import { refreshFx } from '../workers/maintenance.js';
+import { Metrics } from '../observability/metrics.js';
+import { combineQuotes } from './fx.js';
 import { LiveFxProvider } from './sources.js';
 
 /** Recorded response shapes of the two public endpoints (November 2026), so tests never touch the network. */
@@ -40,6 +42,36 @@ describe('live FX sources', () => {
     const fx = new LiveFxProvider(['er-api', 'coingecko'], { fetchImpl: f, onError: (n) => void errors.push(n) });
     expect(await fx.quotes()).toEqual([]);
     expect(errors.sort()).toEqual(['coingecko', 'er-api']);
+  });
+
+  it('uses the secondary feed with a fresh cached primary quote and still enforces divergence', async () => {
+    let t = 0;
+    const responses: Record<string, unknown> = { 'open.er-api.com': ER_API, 'api.coingecko.com': COINGECKO };
+    const { f } = fakeFetch(responses);
+    const metrics = new Metrics();
+    const fx = new LiveFxProvider(['er-api', 'coingecko'], {
+      fetchImpl: f,
+      now: () => t,
+      onError: () => undefined,
+      onFallback: (source) => metrics.inc('fx_fallback_uses_total', { source }),
+    });
+
+    await fx.quotes();
+    responses['open.er-api.com'] = new Error('ECONNRESET');
+    t = 31_000;
+    const fallback = await fx.quotes();
+
+    expect(fallback).toEqual([
+      { source: 'coingecko', ngnPerUsd: 1349.31 },
+      { source: 'er-api:stale', ngnPerUsd: 1347.744892 },
+    ]);
+    expect(combineQuotes(fallback, new Date(t)).rate).toBeCloseTo(1348.527446, 5);
+    expect(metrics.render()).toContain('fx_fallback_uses_total{source="coingecko"} 1');
+
+    responses['api.coingecko.com'] = { 'usd-coin': { ngn: 1500 } };
+    t = 62_000;
+    const diverged = await fx.quotes();
+    expect(() => combineQuotes(diverged, new Date(t))).toThrow(/diverge/);
   });
 
   it('needs at least two known sources', () => {

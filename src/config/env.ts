@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
 const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
+const rpcUrlList = z.string().refine((value) => {
+  const urls = value.split(',').map((url) => url.trim());
+  return urls.length > 0
+    && urls.every((url) => z.string().url().safeParse(url).success)
+    && new Set(urls).size === urls.length;
+}, 'must be a comma-separated list of distinct endpoint URLs');
 
 /** Default for the indexer lag alert and the degraded /health signal (#85). */
 export const DEFAULT_INDEXER_LAG_ALERT_LEDGERS = 20;
@@ -46,7 +52,7 @@ export const envSchema = z.object({
   OTP_HMAC_SECRET: z.string().min(32),
   ENCRYPTION_KEY_ID: z.string().min(1),
   STELLAR_NETWORK: z.enum(['local', 'testnet', 'mainnet']).default('testnet'),
-  RPC_URL: z.string().url(),
+  RPC_URL: rpcUrlList,
   HORIZON_URL: z.string().url(),
   NETWORK_PASSPHRASE: z.string().min(1),
   DEPLOYMENTS_FILE: z.string().default('deployments/testnet.json'),
@@ -58,6 +64,9 @@ export const envSchema = z.object({
   SMS_API_KEY_REF: z.string().default(''),
   WHATSAPP_API_KEY_REF: z.string().default(''),
   ANCHOR_DOMAIN: z.string().default(''),
+  ANCHOR_WEBHOOK_SECRET_REF: z.string().default(''),
+  ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF: z.string().default(''),
+  WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS: z.coerce.number().int().positive().max(3600).default(300),
   FX_SOURCES: z.string().default(''),
   WEBAUTHN_RP_ID: z.string().min(1),
   WEBAUTHN_ORIGIN: z.string().url(),

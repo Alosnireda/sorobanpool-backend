@@ -27,7 +27,11 @@ Public catalog endpoints (`GET /offers` and `GET /offers/:id`) return an `ETag` 
 
 On publish, the server computes the category median unit price from live offers and flags those more than `PRICE_OUTLIER_FACTOR` (3) times away as outliers (#65). The flag is stored as `priceOutlierFlag` on the offer and returned in the publish response. Flagged offers can still be published but are marked for review in the admin offer list.
 
-**Admin** (ADMIN): `GET /admin/suppliers`, `POST /admin/suppliers/:userId/decision`, `POST /admin/users/:userId/{attest|roles}`, `POST /admin/users/:id/revoke`, `POST /admin/users/:userId/verify-hash`, `GET /admin/offers`, `POST /admin/offers/:id/takedown`, `GET /admin/fx`, `GET /admin/audit`
+**Admin** (ADMIN): `GET /admin/suppliers`, `POST /admin/suppliers/:userId/decision`, `POST /admin/users/:userId/{attest|roles}`, `POST /admin/users/:id/revoke`, `POST /admin/users/:userId/verify-hash`, `GET /admin/offers`, `POST /admin/offers/:id/takedown`, `GET /admin/anchor/transfers/:id/transitions`, `GET /admin/fx`, `GET /admin/audit`
+
+`GET /admin/anchor/transfers/:id/transitions` returns the append-only status history (`fromStatus`, `toStatus`, reason and timestamp) for one anchor transfer, including expiry-worker transitions.
+
+`POST /anchor/webhook` is public but requires `X-SorobanPool-Signature` with a timestamped HMAC-SHA256 signature over the exact request bytes. The event body is `{event:"deposit_completed", eventId, transferId, status:"COMPLETED"}`. Configure `ANCHOR_WEBHOOK_SECRET_REF`; an optional `ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF` supports rotation. Timestamps outside `WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` are rejected. A repeated provider event returns the existing transfer result without paying twice. This callback is enabled only where the mock anchor is available.
 
 `GET /admin/offers` lists offers with optional filters: `status` (`DRAFT`, `LIVE`, `EXPIRED`, `TAKEN_DOWN`), `priceOutlier=true` to show only flagged offers, and `limit` (1–100, default 50). Each result includes `priceOutlierFlag` to help admins prioritize reviews.
 
@@ -113,7 +117,7 @@ On `SIGTERM` or `SIGINT` the process stops accepting new connections and lets in
 
 ## Metrics and alerts
 
-`http_request_duration_seconds` is a histogram labelled `method`, `route` (the route template, such as `/v1/offers/:id`, or `unmatched`; never a raw URL or id) and `status_class` (`2xx`, `4xx`, `5xx`). `http_requests_total` counts requests by `method`, `route` and `status`. `indexer_lag_ledgers` is a gauge of the latest network ledger minus the indexer cursor (0 before the first run); it is 0 when caught up and rises while the indexer is behind. `sp_notifications_pending` and `sp_notifications_failed` are gauges from the notification table. `attestor_spike_alerts_total` counts each attestation that trips the attestor spike alert (#130): today's `registry.attest` count is above `ATTESTOR_SPIKE_MULTIPLE` (default 3) times the trailing 7-day daily average, and above 10. Each one is also logged as `[attestor] SPIKE …`. The daily cap itself is unchanged. Example Prometheus alert rules:
+`http_request_duration_seconds` is a histogram labelled `method`, `route` (the route template, such as `/v1/offers/:id`, or `unmatched`; never a raw URL or id) and `status_class` (`2xx`, `4xx`, `5xx`). `http_requests_total` counts requests by `method`, `route` and `status`. `indexer_lag_ledgers` is a gauge of the latest network ledger minus the indexer cursor (0 before the first run); it is 0 when caught up and rises while the indexer is behind. `sp_notifications_pending` and `sp_notifications_failed` are gauges from the notification table. `attestor_spike_alerts_total` counts each attestation that trips the attestor spike alert (#130): today's `registry.attest` count is above `ATTESTOR_SPIKE_MULTIPLE` (default 3) times the trailing 7-day daily average, and above 10. `fx_fallback_uses_total` counts a successful FX fallback by secondary source. `soroban_rpc_endpoint_requests_total`, `soroban_rpc_endpoint_healthy` and `soroban_rpc_failovers_total` report requests, health and rotations per configured endpoint (identified by config order). Each attestor spike is also logged as `[attestor] SPIKE …`. The daily cap itself is unchanged. Example Prometheus alert rules:
 
 ```yaml
 groups:

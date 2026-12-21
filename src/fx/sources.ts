@@ -49,17 +49,22 @@ export interface LiveFxOptions {
   /** Per-source circuit breaker; a source that keeps failing is skipped until it half-opens. */
   breaker?: Omit<BreakerOptions, 'now'>;
   cacheMs?: number;
+  /** Maximum age of a last-known quote used to validate a live fallback source. */
+  fallbackMaxStaleMs?: number;
   now?: () => number;
   fetchImpl?: typeof fetch;
   onError?: (source: string, e: Error) => void;
+  onFallback?: (source: string) => void;
 }
 
 /**
- * Queries every configured source in parallel and returns the ones that answered sensibly. Answers are cached for
- * `cacheMs` (default 30 s, half the 60 s quote lifetime) so API traffic does not hammer free endpoints.
+ * Queries every configured source in parallel. When the primary fails, a live secondary may be checked against the
+ * primary's last-known quote for up to five minutes; without two agreeing rates, the caller still blocks publishing.
+ * Answers are cached for `cacheMs` (default 30 s, half the 60 s quote lifetime).
  */
 export class LiveFxProvider {
-  private cached: { at: number; quotes: FxSourceQuote[] } | null = null;
+  private cached: { until: number; quotes: FxSourceQuote[] } | null = null;
+  private readonly lastKnown = new Map<string, { quote: FxSourceQuote; at: number }>();
   private readonly sources: FxSource[];
   private readonly policy: CallPolicy;
   private readonly breakers = new Map<string, CircuitBreaker>();
@@ -83,7 +88,7 @@ export class LiveFxProvider {
 
   async quotes(): Promise<FxSourceQuote[]> {
     const now = (this.o.now ?? Date.now)();
-    if (this.cached && now - this.cached.at < (this.o.cacheMs ?? 30_000)) return this.cached.quotes;
+    if (this.cached && now < this.cached.until) return this.cached.quotes;
     const f = this.o.fetchImpl ?? fetch;
     const results = await Promise.all(this.sources.map(async (s) => {
       try {
@@ -99,7 +104,31 @@ export class LiveFxProvider {
       }
     }));
     const quotes = results.filter((q): q is FxSourceQuote => q !== null);
-    this.cached = { at: now, quotes };
+    for (const quote of quotes) this.lastKnown.set(quote.source, { quote, at: now });
+
+    const primary = this.sources[0]!.name;
+    const primaryFailed = !quotes.some((quote) => quote.source === primary);
+
+    let staleExpiresAt = Number.POSITIVE_INFINITY;
+    if (quotes.length === 1) {
+      const maxStaleMs = this.o.fallbackMaxStaleMs ?? 5 * 60_000;
+      const stale = this.sources
+        .map((source) => this.lastKnown.get(source.name))
+        .filter((entry): entry is { quote: FxSourceQuote; at: number } =>
+          entry !== undefined && entry.quote.source !== quotes[0]!.source && now - entry.at <= maxStaleMs,
+        )
+        .sort((a, b) => b.at - a.at)[0];
+      if (stale) {
+        quotes.push({ source: `${stale.quote.source}:stale`, ngnPerUsd: stale.quote.ngnPerUsd });
+        staleExpiresAt = stale.at + maxStaleMs;
+      }
+    }
+    if (primaryFailed && quotes.length >= 2) this.o.onFallback?.(quotes.find((quote) => quote.source !== primary)?.source ?? quotes[0]!.source);
+
+    this.cached = {
+      until: Math.min(now + (this.o.cacheMs ?? 30_000), staleExpiresAt),
+      quotes,
+    };
     return quotes;
   }
 }

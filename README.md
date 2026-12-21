@@ -94,8 +94,9 @@ flowchart LR
 
 - **Passkey wallets** ([contracts ADR 0006](https://github.com/SorobanPool/sorobanpool-contracts/blob/main/docs/decisions/0006-passkey-smart-wallet.md)). The wallet is deployed from a passkey the user registered *here*, so the key was verified at registration (attestation, origin, RP ID). Deployment is idempotent. No seed phrase, no XLM.
 - **KYC / KYB** ([ADR 0006](docs/decisions/0006-verification-provider-port.md)). Checks go through a provider port, with a sandbox today and Smile ID, Dojah or Prembly as the next adapter. Results are **sealed with AES-256-GCM**, and only `sha256(userId | providerRef | level | salt)` reaches the chain. Suppliers get automated CAC and bank-account-name checks, and an admin still decides.
-- **FX**: two independent NGN/USD sources (`FX_SOURCES=er-api,coingecko`). Offer publishing is **blocked when they diverge by more than 2%**, and `fx-refresh` records the rate every minute.
-- **Naira deposits**: an `AnchorProvider` port with a mock anchor until a licensed rail is chosen ([ADR 0005](docs/decisions/0005-naira-rails-mock-anchor.md)).
+- **FX**: two independent NGN/USD sources (`FX_SOURCES=er-api,coingecko`); the first is primary. If it fails, a live secondary can be checked against its last-known rate for up to five minutes. Publishing remains **blocked when two rates diverge by more than 2%** or no valid pair is available. `fx_fallback_uses_total` counts fallback use.
+- **Soroban RPC**: `RPC_URL` accepts comma-separated endpoints. The first is primary; transport failures trigger endpoint rotation, health cooldowns, and per-endpoint metrics.
+- **Naira deposits**: an `AnchorProvider` port with a mock anchor until a licensed rail is chosen ([ADR 0005](docs/decisions/0005-naira-rails-mock-anchor.md)). Mock callbacks use signed, timestamped webhooks and unique provider event ids; admins can inspect transfer transitions.
 
 ## Quickstart (about 5 minutes)
 

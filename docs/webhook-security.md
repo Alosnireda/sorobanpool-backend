@@ -6,10 +6,9 @@ Every external provider this service talks to — a KYC/KYB vendor, the naira an
 must satisfy, the scheme expected from each provider, and published test vectors an adapter can check itself
 against.
 
-Today **no inbound callback route exists yet**: the KYC port is called synchronously (`src/verification/provider.ts`)
-and the naira anchor is the in-process `MockAnchor` confirmed through a dev-only endpoint (`src/anchor/anchor.ts`).
-This is the contract those adapters must honour when they are written; the per-provider table below says which
-parts are live and which are planned.
+The KYC port is called synchronously (`src/verification/provider.ts`). A signed callback route is available for the
+in-process `MockAnchor` on non-production networks; licensed-anchor and KYC vendor adapters remain planned. The
+per-provider table below distinguishes the live mock path from those planned integrations.
 
 ## Scope and threat model
 
@@ -61,7 +60,7 @@ Two independent layers, both required:
 
 1. **Event dedupe (transport).** Extract the provider's event id — the `id`/`event_id` field, or an `X-Event-Id`
    header — and keep a seen-set keyed by `(provider, eventId)` for at least `2 × tolerance`. A repeat is answered
-   `200` with `{ "status": "duplicate" }` so the provider stops retrying, but **no side effect runs again**.
+   `200` with the earlier transfer result so the provider stops retrying, but **no side effect runs again**.
 2. **Idempotent handler (application).** Even without the dedupe, the handler must be safe to run twice. The
    existing precedent is `MockAnchor.confirmDeposit` (`src/anchor/anchor.ts`), which *claims the transition first*
    — `updateMany({ where: { status: 'PENDING' } })` — so "a retry or a duplicate callback can never pay twice".
@@ -72,6 +71,8 @@ Two independent layers, both required:
 - `200` for a verified event, including one already seen.
 - `401` for signature or timestamp failures; the body is `{ error, message }` (`docs/errors.md`) and never echoes
   the secret or the computed signature.
+- The anchor callback uses the same generic `401` for an invalid signature and a signed event that does not match
+  an anchor transfer, avoiding a transfer-existence oracle.
 - `404`/`501` behaviour is unchanged: an unknown provider is **fail-closed** (rejected), never "skip verification".
 - Never render a different response for a wrong signature vs. a fake event: keep it constant so the endpoint is not
   an oracle.
@@ -103,13 +104,13 @@ The `planned` rows state the expectation, not an existing route.
 |---|---|---|---|---|---|---|---|---|
 | KYC/KYB sandbox (`sandbox`) | none — synchronous pull | — (in-process port call) | n/a | — | — | n/a | `KYC_API_KEY_REF` (outbound) | live |
 | KYC/KYB vendor (Smile ID / Dojah / Prembly) | inbound callback | `POST /v1/kyc/callback/:provider` | provider-native, normalised to the shared contract | vendor-specific header | vendor-specific field, mapped to `t` | dedupe on `providerRef` + event id; upsert `VerificationRecord` | `KYC_WEBHOOK_SECRET_REF` (+ `_PREVIOUS`) | planned |
-| Mock anchor (`mock-anchor`) | none — in-process | `POST /dev/anchor/confirm` | n/a | — | — | `confirmDeposit` claims `PENDING → COMPLETED` (idempotent) | — | dev-only |
-| Licensed naira anchor (SEP-24 / SEP-6) | inbound callback | `POST /v1/anchor/callback/:provider` | shared contract; normalise `X-Stellar-Signature` if the anchor uses it | `X-SorobanPool-Signature` | `t=…` | dedupe on anchor event/transfer id; claim-first state machine as in `confirmDeposit` | `ANCHOR_WEBHOOK_SECRET_REF` (+ `_PREVIOUS`) | planned |
+| Mock anchor (`mock-anchor`) | inbound callback | `POST /v1/anchor/webhook` | shared contract | `X-SorobanPool-Signature` | `t=…` | unique `(anchor, eventId)` plus claim-first `PENDING → COMPLETED` | `ANCHOR_WEBHOOK_SECRET_REF` and optional `ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF` | dev-only |
+| Licensed naira anchor (SEP-24 / SEP-6) | inbound callback | `POST /v1/anchor/webhook` | shared contract; normalise provider-native headers if needed | `X-SorobanPool-Signature` | `t=…` | unique provider event id plus claim-first state machine | `ANCHOR_WEBHOOK_SECRET_REF` (+ previous ref) | planned |
 | SMS gateway (delivery receipt) | inbound receipt | `POST /v1/sms/receipt` | shared contract | `X-SorobanPool-Signature` | `t=…` | dedupe on provider message id | `SMS_WEBHOOK_SECRET_REF` (+ `_PREVIOUS`) | planned |
 
-> The env var names in the `planned` rows are **reserved for the adapter**: they do not exist in `src/config/env.ts`
-> yet and must be added (with `src/config/env-docs.ts`, which generates `docs/configuration.md`) when the route
-> lands. `WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` is likewise not yet defined.
+`ANCHOR_WEBHOOK_SECRET_REF`, `ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF`, and
+`WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` are configured in `src/config/env.ts` and documented in
+`docs/configuration.md`.
 
 ## Test vectors
 
@@ -134,6 +135,16 @@ above. The vectors use throwaway secrets; never reuse them.
       "secret": "whsec_anchor_test_000000000000000000000000",
       "body": "{\"event\":\"deposit_completed\",\"status\":\"COMPLETED\",\"transferId\":\"mock_1abc\"}",
       "header": "t=1771500000, s=0nGaTx3dl9jfIvSQ_Fde9-X8Vdp4VwE8J4GfNQsR8gI",
+      "evaluatedAt": 1771500060,
+      "decision": "accept"
+    },
+    {
+      "id": "anchor-callback-valid",
+      "provider": "anchor",
+      "description": "A signed mock-anchor completion event inside the timestamp window is accepted.",
+      "secret": "whsec_anchor_test_000000000000000000000000",
+      "body": "{\"event\":\"deposit_completed\",\"eventId\":\"evt_anchor_01\",\"status\":\"COMPLETED\",\"transferId\":\"mock_1abc\"}",
+      "header": "t=1771500000, s=MVDAWKM7lkSrqSXDKQh4bm2-8G5zk0RGztLCiSTxQvE",
       "evaluatedAt": 1771500060,
       "decision": "accept"
     },
@@ -203,7 +214,7 @@ For any new inbound callback route:
 - [ ] Resolve the secret through `SecretCache` from a `*_REF`, support a `*_PREVIOUS` during rotation, and never log
       the secret or the signature.
 - [ ] Fail closed: unknown provider, missing secret or unparsable header → reject, never skip.
-- [ ] Answer already-processed events with `200` and a `duplicate` status so the provider stops retrying.
+- [ ] Answer already-processed events with `200` and the earlier result so the provider stops retrying.
 - [ ] Keep the body within `JSON_BODY_LIMIT`; put a timeout on the route.
 - [ ] Add the provider's row to the [per-provider table](#per-provider-table) and a vector to the
       [test vectors](#test-vectors) block.
@@ -211,6 +222,8 @@ For any new inbound callback route:
 ## References
 
 - Verification provider port: `src/verification/provider.ts`, [ADR 0006](decisions/0006-verification-provider-port.md)
+- Shared callback verifier: `src/common/webhook-signature.ts`
+- Raw-body capture: `src/app/http-setup.ts`
 - Naira anchor port and idempotent confirmation: `src/anchor/anchor.ts`, [ADR 0005](decisions/0005-naira-rails-mock-anchor.md)
 - Secret resolution: `src/config/secrets.ts`
 - HMAC + constant-time compare precedent: `src/evidence/evidence.ts`

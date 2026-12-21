@@ -6,9 +6,10 @@ import { walletAddress, walletSalt } from '../wallets/smart-wallet.js';
 import { assertNetworkPassphraseMatches, type ContractName, contractId, type Deployments } from './deployments.js';
 import { credentialAddress, inspectUserTx } from './inspect.js';
 import { extendTtl, instanceAndCodeKeys, needsExtension, ttlStatus } from './ttl.js';
-import { instrumentRpcServer } from '../observability/tracing.js';
 import { requestHeaders } from '../observability/request-context.js';
 import type { Tracer } from '../observability/tracing.js';
+import type { Metrics } from '../observability/metrics.js';
+import { createFailoverRpcServer } from './rpc-pool.js';
 
 export const MAX_FEE_STROOPS = 50_000_000; // 5 XLM: a hard ceiling per sponsored transaction
 const AUTH_VALID_LEDGERS = 60; // ~5 minutes
@@ -49,6 +50,7 @@ export interface ChainOptions {
   sponsor: Keypair;
   deployments: Deployments;
   tracer?: Tracer;
+  metrics?: Metrics;
 }
 
 /**
@@ -62,7 +64,7 @@ export class ChainService {
 
   constructor(private readonly o: ChainOptions) {
     assertNetworkPassphraseMatches(o.deployments, o.passphrase);
-    this.server = instrumentRpcServer(new rpc.Server(o.rpcUrl, { allowHttp: o.rpcUrl.startsWith('http://') }), o.tracer);
+    this.server = createFailoverRpcServer(o.rpcUrl, { tracer: o.tracer, metrics: o.metrics });
   }
 
   /** Verify the live RPC network passphrase matches the deployments file at startup (#273). */

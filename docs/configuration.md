@@ -107,3 +107,4 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `OTP_RESEND_COOLDOWN_SECONDS` | `30` | no | api | Minimum seconds between OTP requests for the same phone number (default 30). |
 | `OTP_HOURLY_LIMIT` | `5` | no | api | Maximum OTP requests per phone per hour (default 5). |
 | `OTP_MAX_ATTEMPTS` | `5` | no | api | Maximum wrong OTP verification attempts before the challenge is invalidated (default 5). |
+| `KEEPER_DRY_RUN` | `false` | no | worker | Log what each keeper job would do without sending transactions or changing state. |

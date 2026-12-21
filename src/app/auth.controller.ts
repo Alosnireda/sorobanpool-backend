@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Patch, Post, Put } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Patch, Post, Put, Query } from '@nestjs/common';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { credentialIdBytes, p256PublicKeyFromCose, WalletKeyError } from '../wallets/smart-wallet.js';
 import { mask } from '../common/pii.js';
@@ -204,5 +204,35 @@ export class UsersController {
   @Get('suppliers/me')
   async mySupplier(@CurrentUser() u: AuthedUser) {
     return this.s.prisma.supplierProfile.findUnique({ where: { userId: u.id } });
+  }
+
+  /** Cursor-paginated notification history for the current user, excluding sensitive payloads. */
+  @Get('me/notifications')
+  async myNotifications(
+    @CurrentUser() u: AuthedUser,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    const limit = Math.min(Math.max(Number(limitRaw) || 20, 1), 100);
+    const rows = await this.s.prisma.notification.findMany({
+      where: { userId: u.id },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      select: {
+        id: true,
+        channel: true,
+        template: true,
+        status: true,
+        sentAt: true,
+        createdAt: true,
+      },
+    });
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      items,
+      nextCursor: hasMore ? items[items.length - 1]?.id ?? null : null,
+    };
   }
 }

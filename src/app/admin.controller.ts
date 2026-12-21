@@ -504,4 +504,13 @@ export class AdminController {
       sms: analyzeSmsSegments(rendered),
     };
   }
+
+  /** Manual keeper trigger for a specific pool; requires approval and is audited. */
+  @Post('keeper/pools/:id/run')
+  @Roles('ADMIN')
+  @HttpCode(202)
+  async triggerPoolKeeper(@CurrentUser() admin: AuthedUser, @Param('id') id: string) {
+    if (!/^\d+$/.test(id)) throw new BadRequestException('invalid pool id');
+    return this.requestApproval(admin.id, 'keeper.pool.run', id, { poolId: id });
+  }
 }

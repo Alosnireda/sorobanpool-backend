@@ -109,6 +109,13 @@ export async function validateVideoEvidence(
 /** sha256 of the stored bytes; the hash goes on-chain, the bytes stay in access-controlled storage. */
 export const evidenceHash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
+/** Content-addressed object key for deduplicated evidence storage. */
+export const contentAddressedKey = (kind: string, sha256: string): string =>
+  `${kind.toLowerCase()}/sha256/${sha256}`;
+
+/** Only delete an underlying content-addressed blob when no references remain. */
+export const canDeleteContentBlob = (remainingReferences: number): boolean => remainingReferences <= 0;
+
 /** Who may read a piece of evidence: pool participants, the assigned arbiter, and admins. */
 export interface EvidenceAccess {
   userId: string;
@@ -146,6 +153,13 @@ export function verifySignedUrl(secret: string, purpose: 'GET' | 'PUT', p: { key
   const a = Buffer.from(mac(secret, purpose, p.key, p.u, p.e));
   const b = Buffer.from(p.s);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Consumes a single-use signed URL token; returns false if already used. */
+export function consumeSingleUseToken(usedTokens: Set<string>, signature: string): boolean {
+  if (!signature || usedTokens.has(signature)) return false;
+  usedTokens.add(signature);
+  return true;
 }
 
 /** Public product images: resize to a low-bandwidth WebP and drop all metadata (EXIF GPS included). */

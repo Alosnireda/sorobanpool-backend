@@ -68,6 +68,7 @@ export const ENV_DOCS: Record<keyof typeof envSchema.shape, EnvDoc> = {
   SPONSOR_MIN_XLM: { usedBy: 'worker', sensitivity: 'public', description: 'Fallback alert floor: used when there are no sponsored transactions to measure a spend rate from.' },
   SPONSOR_MIN_RUNWAY_DAYS: { usedBy: 'worker', sensitivity: 'public', description: 'The maintenance job alerts when the sponsor balance covers fewer days than this at the recent average spend.' },
   KEEPER_EMBEDDED: { usedBy: 'api', sensitivity: 'public', description: 'Run the keeper and maintenance jobs inside the api process (single-process dev setups).' },
+  KEEPER_DRY_RUN: { usedBy: 'worker', sensitivity: 'public', description: 'Log what each keeper job would do without sending transactions or changing state.' },
   OBJECT_STORE: { usedBy: 'all', sensitivity: 'public', description: 'local (EVIDENCE_DIR) or s3 (ADR 0008).' },
   S3_REGION: { usedBy: 'all', sensitivity: 'public', description: 'S3 region; auto suits R2 and MinIO.' },
   EVIDENCE_DIR: { usedBy: 'all', sensitivity: 'public', description: 'Root directory for the local object store.' },

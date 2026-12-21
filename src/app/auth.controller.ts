@@ -14,6 +14,23 @@ export async function rolesOf(s: Services, userId: string): Promise<string[]> {
   return (await s.prisma.userRole.findMany({ where: { userId } })).map((r) => r.role);
 }
 
+/** A supplier's on-chain reputation, projected from `rep.rep_upd` (#262). Tier 0 until the contract emits a change. */
+export interface SupplierReputation {
+  tier: number;
+  /** Ledger and close time of the event that set the tier; null when no event has been projected yet. */
+  lastEventLedger: number | null;
+  updatedAt: Date | null;
+}
+
+/** Reputation of each wallet in its Supplier role, keyed by wallet; wallets without a projected row get tier 0. */
+export async function supplierReputations(s: Services, wallets: (string | null | undefined)[]): Promise<Map<string, SupplierReputation>> {
+  const subjects = [...new Set(wallets.filter((w): w is string => !!w))];
+  const rows = subjects.length ? await s.prisma.reputationTier.findMany({ where: { role: 'Supplier', subject: { in: subjects } } }) : [];
+  const out = new Map<string, SupplierReputation>(subjects.map((w) => [w, { tier: 0, lastEventLedger: null, updatedAt: null }]));
+  for (const r of rows) out.set(r.subject, { tier: r.tier, lastEventLedger: r.lastEventLedger, updatedAt: r.updatedAt });
+  return out;
+}
+
 const phoneList = (csv: string) => new Set(csv.split(',').map((p) => normalizeNgPhone(p.trim())).filter((p): p is string => !!p));
 
 /** Request bodies, exported so openapi.spec.ts checks the OpenAPI schemas (#152) and examples (#178) against exactly what the handlers parse. */
@@ -201,9 +218,13 @@ export class UsersController {
     return { kybStatus: 'PENDING', checks: { cac: cac.ok ? 'PASSED' : cac.reason, bank: bank ? (bank.ok ? 'PASSED' : bank.reason) : 'NOT_PROVIDED' } };
   }
 
+  /** The caller's supplier profile, with the on-chain reputation tier of their bound wallet (#262). */
   @Get('suppliers/me')
   async mySupplier(@CurrentUser() u: AuthedUser) {
-    return this.s.prisma.supplierProfile.findUnique({ where: { userId: u.id } });
+    const profile = await this.s.prisma.supplierProfile.findUnique({ where: { userId: u.id } });
+    if (!profile) return null;
+    const { walletAddress } = await this.s.prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { walletAddress: true } });
+    return { ...profile, reputation: walletAddress ? (await supplierReputations(this.s, [walletAddress])).get(walletAddress)! : null };
   }
 
   /** Cursor-paginated notification history for the current user, excluding sensitive payloads. */

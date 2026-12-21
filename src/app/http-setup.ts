@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import type { Env } from '../config/env.js';
 import { accessLog, stdoutSink, type AccessLogSink } from '../observability/access-log.js';
 import { traceHttpRequest } from '../observability/tracing.js';
+import { prepareOptions } from './prepare.js';
 import type { Tracer } from '../observability/tracing.js';
 
 /** Media and evidence uploads arrive as raw bodies; everything else is JSON. */
@@ -83,6 +84,8 @@ export function configureHttp(
   app.useBodyParser('raw', { type: UPLOAD_TYPES, limit: env.UPLOAD_BODY_LIMIT });
   app.use(payloadTooLarge);
   app.use(compressJson(env.COMPRESSION_THRESHOLD_BYTES));
+  // `?resources=true` and `X-Simulation-Cache: bypass` reach every prepare route through this (#264, #266).
+  app.use(prepareOptions);
 }
 
 /**

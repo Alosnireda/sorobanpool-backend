@@ -147,7 +147,12 @@ export const HANDLERS: Record<string, Handler> = {
   },
   'rep.rep_upd': async (ev, s) => {
     const [role, , tier] = tuple(ev.data);
-    await s.saveReputationTier({ subject: String(ev.key), role: String(role), tier: asNum(tier) });
+    const subject = String(ev.key);
+    const r = repRole(role);
+    const current = await s.reputationTier(subject, r);
+    // Idempotent and order-safe (#262): an event from an older ledger (a replay or backfill) never rolls the tier back.
+    if (current && current.lastEventLedger > ev.ledger) return;
+    await s.saveReputationTier({ subject, role: r, tier: asNum(tier), lastEventLedger: ev.ledger, updatedAt: ev.closedAt });
   },
 };
 
@@ -158,6 +163,15 @@ export const IGNORED_EVENTS: ReadonlySet<string> = new Set([
   // Emitted by each user's own passkey wallet, which the indexer does not subscribe to (contracts ADR 0006).
   'wallet.key_add', 'wallet.key_rm',
 ]);
+
+/**
+ * Registry roles reach events either as a symbol (`trader`) or as a unit enum variant (`["Trader"]`). Stored rows use
+ * the registry spelling (`Trader`), which is what commit caps and supplier profile reads look up.
+ */
+export function repRole(v: unknown): string {
+  const raw = String(Array.isArray(v) ? v[0] : v);
+  return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+}
 
 async function commit(ev: DecodedEvent, s: ReadStore): Promise<void> {
   const [member, units, amount] = tuple(ev.data);
@@ -201,3 +215,6 @@ export class Projector {
     });
   }
 }
+
+/** Every event name the decoder can process: projected by a handler or deliberately ignored (#261). */
+export const KNOWN_EVENTS: ReadonlySet<string> = new Set([...Object.keys(HANDLERS), ...IGNORED_EVENTS]);

@@ -14,6 +14,9 @@ import { closeRedis } from './health/redis.js';
 import { Metrics } from './observability/metrics.js';
 import { startDailyReconcile, startFxRefresh, startIndexer, startKeeper, startMaintenance, startNotifier, startTtlKeeper, type Runner } from './workers/runners.js';
 import { initializeTracing, instrumentRpcServer } from './observability/tracing.js';
+import { validateEventRegistry } from './indexer/decode.js';
+import { KNOWN_EVENTS } from './indexer/projector.js';
+import eventArtifacts from './chain/artifacts/events.json' with { type: 'json' };
 
 /** Loads `.env` for local development (Node's built-in parser). Shell variables win; production injects env directly. */
 function loadDotEnv(file = '.env'): void {
@@ -23,6 +26,8 @@ function loadDotEnv(file = '.env'): void {
 async function bootstrap(): Promise<void> {
   loadDotEnv();
   const env = loadEnv();
+  // Before anything starts: a contract version with events the decoder does not know is flagged, or refused in strict mode (#261).
+  validateEventRegistry(eventArtifacts, KNOWN_EVENTS, { strict: env.EVENT_REGISTRY_STRICT });
   const tracing = await initializeTracing(env.OTEL_EXPORTER_OTLP_ENDPOINT, env.ROLE);
   const prisma = createPrisma(env.DATABASE_URL, env.DB_POOL_MAX, tracing?.tracer, env.SLOW_QUERY_THRESHOLD_MS);
   const replicaPrisma = env.DATABASE_REPLICA_URL

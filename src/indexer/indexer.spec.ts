@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { nativeToScVal, xdr, Address, Keypair } from '@stellar/stellar-sdk';
-import { decodeEvent, type RawEvent } from './decode.js';
-import { HANDLERS, IGNORED_EVENTS, Projector } from './projector.js';
+import { decodeEvent, diffEventRegistry, EventRegistryMismatch, validateEventRegistry, type RawEvent } from './decode.js';
+import { HANDLERS, IGNORED_EVENTS, KNOWN_EVENTS, Projector, repRole } from './projector.js';
 import { MemoryReadStore } from './read-model.js';
 import { backoffDelay, Indexer, type CursorStore, type EventSink, type IndexerOptions, type RpcPort, type StartLedger } from './indexer.service.js';
 import { Metrics } from '../observability/metrics.js';
@@ -39,6 +39,41 @@ describe('every documented event is handled', () => {
     // group_buy emits "committed" and "commit_up" through one documented row; both must be known.
     const stale = Object.keys(HANDLERS).filter((k) => !known.has(k));
     expect(stale).toEqual([]);
+  });
+});
+
+describe('event registry check at startup (#261)', () => {
+  it('finds no difference between the vendored artifacts and the decoder registry', () => {
+    expect(diffEventRegistry(events, KNOWN_EVENTS)).toEqual({ unknown: [], stale: [] });
+  });
+
+  it('reports events the artifacts declare but the decoder does not know, and decoder entries no longer declared', () => {
+    const artifacts = [...events, { contract: 'group_buy', event: 'paused' }, { contract: 'rep', event: 'rep_reset' }];
+    const known = [...KNOWN_EVENTS].filter((n) => n !== 'bond.deposit');
+    expect(diffEventRegistry(artifacts, [...known, 'legacy.gone'])).toEqual({
+      unknown: ['bond.deposit', 'group_buy.paused', 'rep.rep_reset'],
+      stale: ['legacy.gone'],
+    });
+  });
+
+  it('warns on unknown events and keeps starting outside strict mode', () => {
+    const lines: string[] = [];
+    const diff = validateEventRegistry([...events, { contract: 'group_buy', event: 'paused' }], KNOWN_EVENTS, { strict: false, warn: (l) => lines.push(l) });
+    expect(diff.unknown).toEqual(['group_buy.paused']);
+    expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: 'event_registry_unknown', events: ['group_buy.paused'], strict: false }]);
+  });
+
+  it('fails startup in strict mode when an event is unknown', () => {
+    const lines: string[] = [];
+    expect(() => validateEventRegistry([...events, { contract: 'group_buy', event: 'paused' }], KNOWN_EVENTS, { strict: true, warn: (l) => lines.push(l) }))
+      .toThrow(EventRegistryMismatch);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('passes silently in strict mode when the registry matches', () => {
+    const lines: string[] = [];
+    expect(validateEventRegistry(events, KNOWN_EVENTS, { strict: true, warn: (l) => lines.push(l) })).toEqual({ unknown: [], stale: [] });
+    expect(lines).toEqual([]);
   });
 });
 
@@ -154,12 +189,62 @@ describe('Projector', () => {
     const p = new Projector(store);
     const apply = async (r: RawEvent) => p.apply(decodeEvent(r)!);
     const subject = addr();
-    await apply(raw('rep', 'rep_upd', a(subject), tup(xdr.ScVal.scvSymbol('trader'), u32(0), u32(2))));
-    const row = store.reputationTiers.get(`${subject}:trader`) ?? (await store.reputationTier(subject, 'trader'));
-    expect(row).toBeDefined();
-    expect(row?.tier).toBe(2);
-    expect(row?.role).toBe('trader');
-    expect(row?.subject).toBeDefined();
+    const ev = raw('rep', 'rep_upd', a(subject), tup(xdr.ScVal.scvSymbol('trader'), u32(0), u32(2)), 120);
+    await apply(ev);
+    expect(await store.reputationTier(subject, 'Trader')).toEqual({
+      subject, role: 'Trader', tier: 2, lastEventLedger: 120, updatedAt: decodeEvent(ev)!.closedAt,
+    });
+  });
+
+  describe('reputation tier changes (#262)', () => {
+    const roleVariant = (r: string) => tup(xdr.ScVal.scvSymbol(r)); // a unit enum variant, as the registry Role is encoded
+    const repUpd = (subject: string, role: xdr.ScVal, tier: number, ledger: number) => raw('rep', 'rep_upd', a(subject), tup(role, u32(1), u32(tier)), ledger);
+
+    it('follows successive tier changes for a supplier, up and down', async () => {
+      const store = new MemoryReadStore();
+      const p = new Projector(store);
+      const supplierAddr = addr();
+      await p.apply(decodeEvent(repUpd(supplierAddr, roleVariant('Supplier'), 1, 200))!);
+      await p.apply(decodeEvent(repUpd(supplierAddr, roleVariant('Supplier'), 3, 210))!);
+      expect(await store.reputationTier(supplierAddr, 'Supplier')).toMatchObject({ tier: 3, lastEventLedger: 210 });
+      await p.apply(decodeEvent(repUpd(supplierAddr, roleVariant('Supplier'), 2, 220))!);
+      expect(await store.reputationTier(supplierAddr, 'Supplier')).toMatchObject({ tier: 2, lastEventLedger: 220 });
+    });
+
+    it('is idempotent: re-applying the same event changes nothing', async () => {
+      const store = new MemoryReadStore();
+      const p = new Projector(store);
+      const s = addr();
+      const ev = decodeEvent(repUpd(s, roleVariant('Supplier'), 2, 300))!;
+      expect(await p.apply(ev)).toBe(true);
+      expect(await p.apply(ev)).toBe(false);
+      expect(await store.reputationTier(s, 'Supplier')).toMatchObject({ tier: 2, lastEventLedger: 300 });
+    });
+
+    it('ignores an older tier event replayed after a newer one', async () => {
+      const store = new MemoryReadStore();
+      const p = new Projector(store);
+      const s = addr();
+      await p.apply(decodeEvent(repUpd(s, roleVariant('Supplier'), 3, 410))!);
+      await p.apply(decodeEvent(repUpd(s, roleVariant('Supplier'), 1, 400))!); // e.g. a backfill re-reading an earlier ledger
+      expect(await store.reputationTier(s, 'Supplier')).toMatchObject({ tier: 3, lastEventLedger: 410 });
+    });
+
+    it('keeps tiers per role for the same address', async () => {
+      const store = new MemoryReadStore();
+      const p = new Projector(store);
+      const s = addr();
+      await p.apply(decodeEvent(repUpd(s, roleVariant('Supplier'), 2, 500))!);
+      await p.apply(decodeEvent(repUpd(s, xdr.ScVal.scvSymbol('trader'), 1, 501))!);
+      expect((await store.reputationTier(s, 'Supplier'))?.tier).toBe(2);
+      expect((await store.reputationTier(s, 'Trader'))?.tier).toBe(1);
+    });
+
+    it('normalises role spellings to the registry form', () => {
+      expect(repRole('trader')).toBe('Trader');
+      expect(repRole(['Supplier'])).toBe('Supplier');
+      expect(repRole('ORGANIZER')).toBe('Organizer');
+    });
   });
 });
 

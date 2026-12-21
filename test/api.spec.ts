@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Keypair, nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 import sharp from 'sharp';
-import { startHarness, PHONE_ADMIN, PHONE_ARBITER, type Harness } from './harness.js';
+import { startHarness, FAKE_SIM_RESOURCES, PHONE_ADMIN, PHONE_ARBITER, type Harness } from './harness.js';
 import { StaticFxProvider } from '../src/app/services.js';
 import { Projector } from '../src/indexer/projector.js';
 import { PrismaReadStore } from '../src/persistence/prisma-stores.js';
@@ -525,6 +525,54 @@ describe('commit pre-sign caps', () => {
       poolId: id0 + 5n, memberAddress: Keypair.random().publicKey(), units: 0, paid: '0',
     })) });
     expect(await commit(id0 + 5n, 1)).toMatchObject({ error: 'TOO_MANY_MEMBERS', contractCode: 319, limit: 200 });
+  });
+});
+
+describe('prepare responses (#264, #266)', () => {
+  async function trader() {
+    const u = await h.login(newPhone());
+    await h.bindWallet(u.token, Keypair.random());
+    return u;
+  }
+
+  it('omits resource usage unless ?resources=true asks for it', async () => {
+    const u = await trader();
+    const plain = await h.http().post('/v1/pools/9/commit/prepare').set(auth(u.token)).send({ units: 5 }).expect(201);
+    expect(plain.body.resources).toBeUndefined();
+    expect(plain.body.simulationCache).toBeUndefined();
+    const withResources = await h.http().post('/v1/pools/9/commit/prepare?resources=true').set(auth(u.token)).send({ units: 5 }).expect(201);
+    expect(withResources.body.resources).toEqual(FAKE_SIM_RESOURCES);
+    expect(withResources.body).toMatchObject({ contract: 'group_buy', fn: 'commit' });
+  });
+
+  it('reports the cache outcome in X-Simulation-Cache and passes a bypass request through', async () => {
+    const u = await trader();
+    const normal = await h.http().post('/v1/pools/9/commit/prepare').set(auth(u.token)).send({ units: 5 }).expect(201);
+    expect(normal.headers['x-simulation-cache']).toBe('miss');
+    expect(h.chain.calls.at(-1)?.bypassCache).toBeUndefined();
+    const bypassed = await h.http().post('/v1/pools/9/commit/prepare').set(auth(u.token)).set('X-Simulation-Cache', 'bypass').send({ units: 5 }).expect(201);
+    expect(bypassed.headers['x-simulation-cache']).toBe('bypass');
+    expect(h.chain.calls.at(-1)).toMatchObject({ kind: 'prepare', fn: 'commit', bypassCache: true });
+  });
+});
+
+describe('supplier reputation (#262)', () => {
+  it('surfaces the projected on-chain tier in GET /suppliers/me', async () => {
+    const u = await h.login(newPhone());
+    const kp = Keypair.random();
+    await h.bindWallet(u.token, kp);
+    await h.http().post('/v1/suppliers/apply').set(auth(u.token)).send({ businessName: 'Rep Co', cacNumber: 'RC7654322', address: '1 Road', state: 'FCT', lga: 'Bwari', categories: ['rice'], deliveryAreas: [{ state: 'FCT' }] }).expect(200);
+    const before = await h.http().get('/v1/suppliers/me').set(auth(u.token)).expect(200);
+    expect(before.body.reputation).toEqual({ tier: 0, lastEventLedger: null, updatedAt: null });
+
+    const projector = new Projector(new PrismaReadStore(h.db.prisma));
+    const supplierRole = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Supplier')]);
+    const ev = raw('rep', 'rep_upd', a(kp.publicKey()), tup(supplierRole, u32(1), u32(2)), 7001);
+    expect(await projector.apply(decodeEvent(ev)!)).toBe(true);
+    expect(await projector.apply(decodeEvent(ev)!)).toBe(false); // idempotent
+    const after = await h.http().get('/v1/suppliers/me').set(auth(u.token)).expect(200);
+    expect(after.body.reputation).toMatchObject({ tier: 2, lastEventLedger: 7001 });
+    expect(after.body.reputation.updatedAt).toBe(decodeEvent(ev)!.closedAt.toISOString());
   });
 });
 

@@ -1,3 +1,5 @@
+import { recordSponsorshipRejection } from '../observability/sponsorship-metrics.js';
+
 /** Contract functions the relayer will sponsor fees for. Anything else is refused before simulation. */
 export const SPONSORED_FUNCTIONS: Record<string, readonly string[]> = {
   registry: ['register'],
@@ -63,8 +65,12 @@ export class SponsorshipPolicy {
 
   check(contractId: string, fn: string): void {
     const name = this.contractNames.get(contractId);
-    if (!name) throw new SponsorshipError('UNKNOWN_CONTRACT', `contract ${contractId} is not part of this deployment`);
+    if (!name) {
+      recordSponsorshipRejection('UNKNOWN_CONTRACT');
+      throw new SponsorshipError('UNKNOWN_CONTRACT', `contract ${contractId} is not part of this deployment`);
+    }
     if (NEVER_SPONSORED.includes(fn) || !SPONSORED_FUNCTIONS[name]?.includes(fn)) {
+      recordSponsorshipRejection('NOT_ALLOWED');
       throw new SponsorshipError('NOT_ALLOWED', `${name}.${fn} is not sponsored`);
     }
   }
@@ -91,6 +97,7 @@ export class SponsorshipPolicy {
     const day = this.now().toISOString().slice(0, 10);
     const total = await this.budgetStore.addSpend(userId, day, estimatedStroops);
     if (total > this.userDailyBudgetStroops) {
+      recordSponsorshipRejection('USER_BUDGET_EXCEEDED');
       throw new SponsorshipError('USER_BUDGET_EXCEEDED', 'Daily per-user sponsorship stroop budget exceeded');
     }
   }
@@ -103,7 +110,10 @@ export class SponsorshipPolicy {
     // Use a compound user key only for configured per-function caps; otherwise keep one counter per user per day.
     const trackingUserId = override === undefined ? userId : `${userId}:${fnKey}`;
     const n = await this.usage.increment(trackingUserId, day);
-    if (n > cap) throw new SponsorshipError('CAP_REACHED', 'Daily free-transaction limit reached');
+    if (n > cap) {
+      recordSponsorshipRejection('CAP_REACHED');
+      throw new SponsorshipError('CAP_REACHED', 'Daily free-transaction limit reached');
+    }
   }
 }
 

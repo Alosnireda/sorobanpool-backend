@@ -84,3 +84,28 @@ export function convertTiers(tiers: readonly NgnTier[], rate: number): Tier[] {
   });
   return out;
 }
+
+export const FX_STALE_ALERT_MS = QUOTE_TTL_MS * 2;
+
+export interface FxFreshnessStatus {
+  ageMs: number | null;
+  stale: boolean;
+  alert: string | null;
+}
+
+export function assessFxQuoteFreshness(
+  latestQuoteAt: Date | null | undefined,
+  now: Date,
+  thresholdMs: number = FX_STALE_ALERT_MS,
+): FxFreshnessStatus {
+  if (!latestQuoteAt) {
+    return { ageMs: null, stale: true, alert: 'No FX quote available' };
+  }
+  const ageMs = Math.max(0, now.getTime() - latestQuoteAt.getTime());
+  const stale = ageMs > thresholdMs;
+  return {
+    ageMs,
+    stale,
+    alert: stale ? `FX quote stale (${ageMs}ms > ${thresholdMs}ms)` : null,
+  };
+}

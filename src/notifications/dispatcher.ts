@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { SmsSender } from '../auth/otp.service.js';
 import { callWithPolicy, CircuitBreaker, CircuitOpenError, DEFAULT_BREAKER, PROVIDER_POLICIES, type CallPolicy } from '../common/resilience.js';
 import type { DecodedEvent } from '../indexer/decode.js';
@@ -8,6 +9,61 @@ import { type Metrics, recordNotificationDelivery } from '../observability/metri
 type Db = Pick<PrismaClient, 'notification' | 'user' | 'pool' | 'offer' | 'commitment'>;
 
 export const MAX_ATTEMPTS = 5;
+export type SmsErrorClass = 'permanent' | 'transient';
+
+const PERMANENT_SMS_PATTERNS = [
+  'invalid phone',
+  'unsubscribed',
+  'blacklisted',
+  'blocked',
+  'landline',
+  '21211',
+  '21610',
+];
+
+export const smsFailureMetrics: Record<SmsErrorClass, number> = {
+  permanent: 0,
+  transient: 0,
+};
+
+export function classifySmsError(err: unknown): SmsErrorClass {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return PERMANENT_SMS_PATTERNS.some((p) => msg.includes(p)) ? 'permanent' : 'transient';
+}
+export const CRITICAL_NOTIFICATION_CATEGORIES = new Set(['dispute', 'pool_funded', 'security']);
+
+export function signUnsubscribeToken(secret: string, userId: string, category: string): string {
+  if (CRITICAL_NOTIFICATION_CATEGORIES.has(category)) {
+    throw new Error(`Critical notification category "${category}" cannot be unsubscribed`);
+  }
+  const payload = Buffer.from(JSON.stringify({ u: userId, c: category })).toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyUnsubscribeToken(
+  secret: string,
+  token: string,
+): { userId: string; category: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = createHmac('sha256', secret).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      u?: string;
+      c?: string;
+    };
+    if (!parsed.u || !parsed.c || CRITICAL_NOTIFICATION_CATEGORIES.has(parsed.c)) return null;
+    return { userId: parsed.u, category: parsed.c };
+  } catch {
+    return null;
+  }
+}
 
 /** Wraps the SMS adapter with a deadline, bounded retries and a breaker (#177). */
 export class ResilientSmsSender implements SmsSender {
@@ -63,8 +119,10 @@ export async function dispatchDue(db: Db, sms: SmsSender, now: Date, batch = 50,
       // The provider is known to be down: leave this and the rest of the batch pending, without spending attempts,
       // and let a later run pick them up once the breaker half-opens.
       if (e instanceof CircuitOpenError) break;
+      const errClass = classifySmsError(e);
+      smsFailureMetrics[errClass]++;
       const attempts = n.attempts + 1;
-      const dead = attempts >= MAX_ATTEMPTS;
+      const dead = errClass === 'permanent' || attempts >= MAX_ATTEMPTS;
       await db.notification.update({
         where: { id: n.id },
         data: { attempts, lastError: (e as Error).message.slice(0, 300), status: dead ? 'FAILED' : 'PENDING', runAfter: new Date(now.getTime() + 2 ** attempts * 60_000) },

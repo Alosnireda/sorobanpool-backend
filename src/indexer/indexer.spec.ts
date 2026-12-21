@@ -351,3 +351,116 @@ describe('bounded polling, backoff and progress (#87)', () => {
   });
 });
 });
+
+describe('smart wallet signer projection (#263)', () => {
+  const WALLET = 'CWALLETUSER1';
+  const OTHER_WALLET = 'CWALLETUSER2';
+  const credBytes = Buffer.from([1, 2, 3, 250, 251, 252]);
+  const credId = credBytes.toString('base64url');
+
+  function walletEvent(event: 'key_add' | 'key_rm', ledger: number, opts: { wallet?: string; cred?: Buffer } = {}): RawEvent {
+    return {
+      id: `wallet-${++n}`, ledger, ledgerClosedAt: new Date(1_760_000_000_000 + ledger * 5000).toISOString(),
+      contractId: opts.wallet ?? WALLET,
+      topic: [sym('wallet'), sym(event), nativeToScVal(opts.cred ?? credBytes).toXDR('base64')],
+      value: xdr.ScVal.scvVoid().toXDR('base64'),
+    };
+  }
+
+  function setup() {
+    const store = new MemoryReadStore();
+    store.walletOwners.set(WALLET, 'user-1');
+    store.walletOwners.set(OTHER_WALLET, 'user-2');
+    store.passkeys.set(credId, { passkeyId: 'pk-1', userId: 'user-1', userWalletAddress: WALLET, onChainRemovedAt: null });
+    const p = new Projector(store);
+    return { store, apply: (r: RawEvent) => p.apply(decodeEvent(r)!) };
+  }
+
+  it('handles added and removed signers and updates the passkey link', async () => {
+    const { store, apply } = setup();
+    await apply(walletEvent('key_add', 10));
+    expect(store.walletSigners.get(`${WALLET}:${credId}`)).toEqual({
+      walletAddress: WALLET, credentialId: credId, active: true, addedLedger: 10, removedLedger: null, lastEventLedger: 10,
+    });
+    expect(store.passkeys.get(credId)!.onChainRemovedAt).toBeNull();
+
+    await apply(walletEvent('key_rm', 20));
+    expect(store.walletSigners.get(`${WALLET}:${credId}`)).toMatchObject({ active: false, addedLedger: 10, removedLedger: 20, lastEventLedger: 20 });
+    expect(store.passkeys.get(credId)!.onChainRemovedAt).toEqual(new Date(1_760_000_000_000 + 20 * 5000));
+
+    // Re-adding the same passkey restores the link.
+    await apply(walletEvent('key_add', 30));
+    expect(store.walletSigners.get(`${WALLET}:${credId}`)).toMatchObject({ active: true, addedLedger: 30, removedLedger: null });
+    expect(store.passkeys.get(credId)!.onChainRemovedAt).toBeNull();
+    expect(store.signerMismatches).toEqual([]);
+  });
+
+  it('ignores an older event so a reordered page cannot resurrect a removed signer', async () => {
+    const { store, apply } = setup();
+    await apply(walletEvent('key_rm', 50));
+    await apply(walletEvent('key_add', 40));
+    expect(store.walletSigners.get(`${WALLET}:${credId}`)).toMatchObject({ active: false, lastEventLedger: 50 });
+  });
+
+  it('is idempotent on replay', async () => {
+    const { store, apply } = setup();
+    const ev = walletEvent('key_add', 10);
+    expect(await apply(ev)).toBe(true);
+    expect(await apply(ev)).toBe(false);
+    expect(store.walletSigners.size).toBe(1);
+  });
+
+  it('alerts on a signer the database does not know', async () => {
+    const { store, apply } = setup();
+    const stranger = Buffer.from('not-a-registered-passkey');
+    await apply(walletEvent('key_add', 10, { cred: stranger }));
+    expect(store.signerMismatches).toEqual([
+      expect.objectContaining({ walletAddress: WALLET, credentialId: stranger.toString('base64url'), reason: 'UNKNOWN_SIGNER_ADDED', ledger: 10 }),
+    ]);
+    // The chain is still the truth for the signer set.
+    expect(store.walletSigners.get(`${WALLET}:${stranger.toString('base64url')}`)).toMatchObject({ active: true });
+    await apply(walletEvent('key_rm', 11, { cred: stranger }));
+    expect(store.signerMismatches.map((m) => m.reason)).toEqual(['UNKNOWN_SIGNER_ADDED', 'UNKNOWN_SIGNER_REMOVED']);
+  });
+
+  it("alerts when another user's passkey is added, without touching that passkey's link", async () => {
+    const { store, apply } = setup();
+    await apply(walletEvent('key_add', 10, { wallet: OTHER_WALLET }));
+    expect(store.signerMismatches).toEqual([expect.objectContaining({ walletAddress: OTHER_WALLET, reason: 'FOREIGN_SIGNER_ADDED' })]);
+    expect(store.passkeys.get(credId)!.onChainRemovedAt).toBeNull();
+  });
+
+  it('alerts and changes nothing for a contract that is not a user wallet', async () => {
+    const { store, apply } = setup();
+    await apply(walletEvent('key_rm', 10, { wallet: 'CIMPOSTOR' }));
+    expect(store.signerMismatches).toEqual([expect.objectContaining({ walletAddress: 'CIMPOSTOR', reason: 'WALLET_NOT_LINKED' })]);
+    expect(store.walletSigners.size).toBe(0);
+    expect(store.passkeys.get(credId)!.onChainRemovedAt).toBeNull();
+  });
+
+  it('rejects an undecodable credential id and leaves no trace', async () => {
+    const { store, apply } = setup();
+    const bad = { ...walletEvent('key_add', 10), topic: [sym('wallet'), sym('key_add'), nativeToScVal(7, { type: 'u32' }).toXDR('base64')] };
+    await expect(apply(bad)).rejects.toThrow(/undecodable credential id/);
+    expect(store.processed.size).toBe(0);
+    expect(store.walletSigners.size).toBe(0);
+  });
+
+  it('reads contract ids from a function every tick', async () => {
+    const store = new MemoryReadStore();
+    store.walletOwners.set(WALLET, 'user-1');
+    const seen: string[][] = [];
+    const rpc: RpcPort = {
+      latestLedger: async () => 20,
+      oldestLedger: async () => 1,
+      getEvents: async (_from, _to, ids) => { seen.push(ids); return []; },
+    };
+    let cursor: number | undefined;
+    const cur: CursorStore = { get: async () => cursor, set: async (l) => { cursor = l; } };
+    const wallets = [['Ccore'], ['Ccore', WALLET]];
+    const idx = new Indexer(rpc, cur, { saveRaw: async () => {} }, new Projector(store), async () => wallets.shift()!, 1, 10);
+    await idx.tick();
+    await idx.tick();
+    expect(seen).toEqual([['Ccore'], ['Ccore', WALLET]]);
+  });
+});

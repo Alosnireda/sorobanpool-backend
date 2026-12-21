@@ -106,7 +106,11 @@ export class Indexer {
     private readonly cursor: CursorStore,
     private readonly sink: EventSink,
     private readonly projector: Projector,
-    private readonly contractIds: string[],
+    /**
+     * Contracts to read events from. A function is re-read every tick, so smart wallets deployed after start-up
+     * are picked up (#263).
+     */
+    private readonly contractIds: string[] | (() => Promise<string[]>),
     private readonly startLedger: StartLedger,
     private readonly batch = DEFAULT_INDEXER_BATCH_LEDGERS,
     /** Runs after an event is newly committed (never on replays). Failures are logged, not fatal: at-most-once side effects. */
@@ -150,12 +154,13 @@ export class Indexer {
     const to = Math.min(latest, from + this.currentBatch);
     let processed = 0;
     if (to > from) {
+      const ids = typeof this.contractIds === 'function' ? await this.contractIds() : this.contractIds;
       const clock = this.options.now ?? (() => performance.now());
       const requestStartedAt = clock();
       let retries = 0;
       let raws: RawEvent[];
       try {
-        raws = await retry('getEvents', () => this.rpc.getEvents(from + 1, to, this.contractIds), () => { retries++; });
+        raws = await retry('getEvents', () => this.rpc.getEvents(from + 1, to, ids), () => { retries++; });
       } catch (error) {
         await this.adjustBatch(false);
         throw error;

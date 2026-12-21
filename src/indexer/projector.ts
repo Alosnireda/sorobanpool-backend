@@ -1,5 +1,6 @@
 import type { DecodedEvent } from './decode.js';
-import { activityFromEvent, type BondRow, type PoolRow, type PoolState, type ReadStore } from './read-model.js';
+import { activityFromEvent, type BondRow, type PoolRow, type PoolState, type ReadStore, type SignerMismatchReason } from './read-model.js';
+import { credentialIdFromEventKey } from '../wallets/smart-wallet.js';
 
 type Handler = (ev: DecodedEvent, s: ReadStore) => Promise<void>;
 
@@ -145,6 +146,8 @@ export const HANDLERS: Record<string, Handler> = {
       slashRequested: b.slashRequested + requested, slashActual: b.slashActual + actual, lastEventLedger: ev.ledger,
     });
   },
+  'wallet.key_add': (ev, s) => projectSignerChange(ev, s, true),
+  'wallet.key_rm': (ev, s) => projectSignerChange(ev, s, false),
   'rep.rep_upd': async (ev, s) => {
     const [role, , tier] = tuple(ev.data);
     await s.saveReputationTier({ subject: String(ev.key), role: String(role), tier: asNum(tier) });
@@ -155,9 +158,53 @@ export const HANDLERS: Record<string, Handler> = {
 export const IGNORED_EVENTS: ReadonlySet<string> = new Set([
   'config.params', 'config.paused', 'config.unpaused', 'config.upgraded',
   'registry.user_reg', 'registry.user_att', 'registry.user_rev', 'registry.user_sus', 'registry.user_uns',
-  // Emitted by each user's own passkey wallet, which the indexer does not subscribe to (contracts ADR 0006).
-  'wallet.key_add', 'wallet.key_rm',
 ]);
+
+/**
+ * `wallet.key_add` / `wallet.key_rm` from a user's passkey smart wallet (#263). Keeps WalletSigner equal to the
+ * chain's signer set, keeps each Passkey's on-chain state in step, and records a mismatch for any change the
+ * database cannot account for:
+ * - the emitting contract is not a user's wallet (WALLET_NOT_LINKED; nothing else is changed, since any contract
+ *   can emit a "wallet" topic);
+ * - an added credential has no Passkey row (UNKNOWN_SIGNER_ADDED) or belongs to another user (FOREIGN_SIGNER_ADDED);
+ * - a removed credential has no Passkey row (UNKNOWN_SIGNER_REMOVED).
+ * An event older than the signer's last applied event is ignored, so a replayed or reordered page cannot
+ * resurrect a removed signer.
+ */
+async function projectSignerChange(ev: DecodedEvent, s: ReadStore, added: boolean): Promise<void> {
+  const walletAddress = ev.contractId;
+  const credentialId = credentialIdFromEventKey(ev.key);
+  if (!credentialId) throw new Error(`wallet.${ev.event} with an undecodable credential id`);
+  const mismatch = (reason: SignerMismatchReason) => s.saveSignerMismatch({ walletAddress, credentialId, reason, eventId: ev.id, ledger: ev.ledger });
+
+  if (!(await s.walletOwner(walletAddress))) {
+    await mismatch('WALLET_NOT_LINKED');
+    return;
+  }
+
+  const current = await s.walletSigner(walletAddress, credentialId);
+  if (current && ev.ledger < current.lastEventLedger) return;
+  await s.saveWalletSigner({
+    walletAddress,
+    credentialId,
+    active: added,
+    addedLedger: added ? ev.ledger : current?.addedLedger ?? null,
+    removedLedger: added ? null : ev.ledger,
+    lastEventLedger: ev.ledger,
+  });
+
+  const passkey = await s.passkeyLink(credentialId);
+  if (!passkey) {
+    await mismatch(added ? 'UNKNOWN_SIGNER_ADDED' : 'UNKNOWN_SIGNER_REMOVED');
+    return;
+  }
+  if (passkey.userWalletAddress !== walletAddress) {
+    // A credential registered to another user now signs for this wallet. Its own linkage is left alone.
+    if (added) await mismatch('FOREIGN_SIGNER_ADDED');
+    return;
+  }
+  await s.setPasskeyOnChainState(passkey.passkeyId, { removedAt: added ? null : ev.closedAt, ledger: ev.ledger });
+}
 
 async function commit(ev: DecodedEvent, s: ReadStore): Promise<void> {
   const [member, units, amount] = tuple(ev.data);

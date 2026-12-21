@@ -49,6 +49,29 @@ describe('rpcPort', () => {
     await rpcPort(server).getEvents(1, 2, ['A', 'B', 'C', 'D', 'E', 'F']);
     expect(seen[0]!.filters.map((f) => f.contractIds.length)).toEqual([5, 1]);
   });
+
+  it('reads more than 25 contracts (core + user wallets, #263) in groups and merges them in event order', async () => {
+    const seen: { filters: { contractIds: string[] }[] }[] = [];
+    const ev = (id: string, contractId: string) => ({
+      id, ledger: 1, ledgerClosedAt: new Date(0).toISOString(), contractId,
+      topic: [xdr.ScVal.scvSymbol('wallet')], value: xdr.ScVal.scvVoid(),
+    });
+    const server = {
+      getLatestLedger: async () => ({ sequence: 1 }),
+      getHealth: async () => ({ oldestLedger: 1 }),
+      getEvents: async (req: { filters: { contractIds: string[] }[] }) => {
+        seen.push(req);
+        const first = req.filters[0]!.contractIds[0]!;
+        return { events: first === 'W0' ? [ev('0000000002-0000000001', 'W0')] : [ev('0000000001-0000000001', 'W25')], cursor: '' };
+      },
+    } as never;
+    const ids = Array.from({ length: 30 }, (_, i) => `W${i}`);
+    const out = await rpcPort(server).getEvents(1, 2, ids);
+    expect(seen).toHaveLength(2);
+    expect(seen.map((r) => r.filters.length)).toEqual([5, 1]);
+    expect(seen.every((r) => r.filters.every((f) => f.contractIds.length <= 5))).toBe(true);
+    expect(out.map((e) => e.id)).toEqual(['0000000001-0000000001', '0000000002-0000000001']);
+  });
 });
 
 // #145: a stop signal mid tick lets the running tick finish, and no new tick starts.

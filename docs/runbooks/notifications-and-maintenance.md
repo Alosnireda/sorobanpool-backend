@@ -3,7 +3,7 @@
 All jobs log failures with a `[name]` prefix; `ALERT` lines should page someone.
 
 ## Notifier (every 30s)
-Sends queued SMS from the `Notification` table. Messages are rendered in the member's language (EN or Pidgin) and must fit one 160-character SMS. Quiet hours (21:00-07:00 WAT) defer everything except `dispatched` and `ready_for_pickup`. A failed send backs off 2, 4, 8, 16 minutes and is then marked `FAILED` after 5 attempts.
+Sends queued SMS from the `Notification` table. Messages are rendered in the member's language (EN or Pidgin) and must fit one 160-character SMS. Quiet hours (21:00-07:00 WAT) defer everything except `dispatched` and `ready_for_pickup`. A failed send backs off 2, 4, 8, 16 minutes and is then marked `FAILED` after 5 attempts. Categories, critical messages and channel behaviour are documented in [notification delivery guards](../notification-delivery-guards.md).
 - Many `FAILED` rows (`sp_notifications_failed` on `/v1/metrics`): the SMS provider is down or rejecting; check `lastError`. Fix, then reset: `UPDATE "Notification" SET status='PENDING', attempts=0, "runAfter"=now() WHERE status='FAILED' AND "createdAt" > now() - interval '1 day';`
 - Growing `sp_notifications_pending`: the notifier is not running (check the worker role) or the provider is slow.
 - Delivery is at-most-once per chain event: if the process dies between the indexer committing an event and queueing its SMS, that message is lost. Deadline reminders are claimed in the database and are not lost.

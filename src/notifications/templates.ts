@@ -91,8 +91,49 @@ export function render(name: TemplateName, lang: Lang, vars: Record<string, stri
 export const templateNames = Object.keys(T) as TemplateName[];
 export const templateText = (name: TemplateName, lang: Lang): string => T[name][lang];
 
+/** What a message is about. Users may mute a category, except where a template is critical. */
+export type NotificationCategory = 'money' | 'pool' | 'delivery' | 'offer' | 'dispute';
+
+/** The preference groups a user can mute. Every registry entry must use one of these. */
+export const NOTIFICATION_CATEGORIES: readonly NotificationCategory[] = ['money', 'pool', 'delivery', 'offer', 'dispute'];
+
+export interface TemplateMeta {
+  /** What the message is about. */
+  category: NotificationCategory;
+  /**
+   * Critical messages bypass preferences: a muted category does not stop them, because they report a change to the
+   * user's money or obligations, or an enforcement action. They are still deferred by quiet hours.
+   */
+  critical: boolean;
+  /** Allowed through quiet hours (delivery-day logistics). */
+  quietHoursExempt: boolean;
+}
+
+/**
+ * Every template's category, criticality and quiet-hours behaviour. This is the source of truth the
+ * delivery-guards documentation is checked against; see `docs/notification-delivery-guards.md`.
+ */
+export const TEMPLATE_REGISTRY: Record<TemplateName, TemplateMeta> = {
+  joined: { category: 'money', critical: true, quietHoursExempt: false },
+  price_break: { category: 'pool', critical: false, quietHoursExempt: false },
+  deadline_soon: { category: 'pool', critical: false, quietHoursExempt: false },
+  pool_filled: { category: 'pool', critical: true, quietHoursExempt: false },
+  pool_expired: { category: 'pool', critical: true, quietHoursExempt: false },
+  supplier_accepted: { category: 'delivery', critical: false, quietHoursExempt: false },
+  dispatched: { category: 'delivery', critical: false, quietHoursExempt: true },
+  ready_for_pickup: { category: 'delivery', critical: true, quietHoursExempt: true },
+  confirm_pickup: { category: 'delivery', critical: true, quietHoursExempt: false },
+  settled: { category: 'money', critical: true, quietHoursExempt: false },
+  dispute_update: { category: 'dispute', critical: true, quietHoursExempt: false },
+  offer_expiry_warning: { category: 'offer', critical: false, quietHoursExempt: false },
+  confirm_window_ending: { category: 'delivery', critical: true, quietHoursExempt: false },
+  offer_taken_down: { category: 'offer', critical: true, quietHoursExempt: false },
+};
+
 /** Templates that are allowed through quiet hours (delivery-day messages). */
-export const QUIET_HOURS_EXEMPT: ReadonlySet<TemplateName> = new Set(['dispatched', 'ready_for_pickup']);
+export const QUIET_HOURS_EXEMPT: ReadonlySet<TemplateName> = new Set(
+  templateNames.filter((n) => TEMPLATE_REGISTRY[n].quietHoursExempt),
+);
 
 /** Quiet hours are 21:00-07:00 West Africa Time (UTC+1, no DST). */
 export function inQuietHours(at: Date): boolean {

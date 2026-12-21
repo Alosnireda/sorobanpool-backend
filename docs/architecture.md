@@ -335,10 +335,20 @@ erDiagram
 
 <!-- ERD:END -->
 
+## Provider callbacks and webhooks
+
+External providers (KYC/KYB vendors, the naira anchor, the SMS gateway) are untrusted inputs. Any inbound callback
+must be signature-verified over the raw body, timestamp-bounded, and replay-protected before a field is trusted; the
+shared contract, the per-provider table and published test vectors are in
+[docs/webhook-security.md](webhook-security.md). The KYC port is call-only today and the anchor is the in-process
+mock, so the callback routes there are listed as planned.
+
 ## Decisions
 Decisions are recorded in [docs/decisions/](decisions/).
 - [0008 Object storage and hosting](decisions/0008-object-storage.md): S3-compatible, private buckets, files served through the API with 5-minute signed URLs.
 - [0009 Refunds are pull-first, with keeper pushes as the backstop](decisions/0009-refund-push-vs-pull.md): `claim_refund` for members, `push_refunds` in batches of 25 from the keeper.
+- [0010 PostgreSQL 16 and Prisma for the primary datastore](decisions/0010-postgres-and-prisma.md): Postgres for ACID and exact numerics, Prisma for the schema of record, committed SQL migrations checked by `scripts/lint-migrations.ts`.
+- [0011 Idempotency keys on transaction submits](decisions/0011-idempotency-keys.md): a client-supplied key claims `POST /v1/tx/submit` once, replays the stored result, and is purged after `IDEMPOTENCY_RETENTION_DAYS`.
 
 ## Raw chain-event retention (#90)
 

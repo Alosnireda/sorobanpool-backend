@@ -159,3 +159,37 @@ export function computeScheduleJitterMs(
   const maxOffset = Math.floor((intervalMs * Math.min(maxJitterPct, 100)) / 100);
   return Math.floor(rng() * (maxOffset + 1));
 }
+
+export interface StuckPoolAlert {
+  poolId: bigint;
+  state: PoolState;
+  overdueSecs: number;
+}
+
+/** Detects pools stuck in an actionable state beyond their deadline + grace window. */
+export function detectStuckPools(
+  pools: readonly KeeperPool[],
+  params: KeeperParams,
+  nowSecs: number,
+  graceSecs = 300,
+): StuckPoolAlert[] {
+  const stuck: StuckPoolAlert[] = [];
+  for (const pool of pools) {
+    let deadline: number | null = null;
+    if (pool.state === 'Open') deadline = pool.fillDeadline;
+    else if (pool.state === 'Filled') deadline = pool.filledAt + params.acceptWindowSecs;
+    else if (pool.state === 'Accepted' || pool.state === 'Dispatched') {
+      deadline = pool.acceptedAt + pool.leadTimeSecs + params.deliveryGraceSecs;
+    }
+    if (deadline !== null && nowSecs > deadline + graceSecs) {
+      const overdueSecs = nowSecs - deadline;
+      console.error('[keeper-stuck-pool]', {
+        poolId: pool.id.toString(),
+        state: pool.state,
+        overdueSecs,
+      });
+      stuck.push({ poolId: pool.id, state: pool.state, overdueSecs });
+    }
+  }
+  return stuck;
+}

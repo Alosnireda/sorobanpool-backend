@@ -442,14 +442,15 @@ export class PrismaReadStore implements ReadStore {
 
   async reputationTier(subject: string, role: string): Promise<ReputationTierRow | undefined> {
     const r = await this.db.reputationTier.findUnique({ where: { subject_role: { subject, role } } });
-    return r ? { subject: r.subject, role: r.role, tier: r.tier } : undefined;
+    return r ? { subject: r.subject, role: r.role, tier: r.tier, lastEventLedger: r.lastEventLedger, updatedAt: r.updatedAt } : undefined;
   }
 
   async saveReputationTier(r: ReputationTierRow): Promise<void> {
+    const data = { tier: r.tier, lastEventLedger: r.lastEventLedger, updatedAt: r.updatedAt };
     await this.db.reputationTier.upsert({
       where: { subject_role: { subject: r.subject, role: r.role } },
-      create: { subject: r.subject, role: r.role, tier: r.tier },
-      update: { tier: r.tier },
+      create: { subject: r.subject, role: r.role, ...data },
+      update: data,
     });
   }
 

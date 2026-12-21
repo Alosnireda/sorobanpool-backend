@@ -10,6 +10,7 @@ import { storedSources } from '../fx/fx.js';
 import { verHashMatches } from '../verification/attestor.js';
 import { type AddressReuseFact, detectAddressReuse, riskScoreComponents } from '../risk/metrics.js';
 import { KYC_LEVEL } from './kyc.controller.js';
+import { supplierReputations } from './auth.controller.js';
 import { type AuthedUser, CurrentUser, parse, Roles } from './http.js';
 import { prepareAction, walletOf } from './prepare.js';
 import { SERVICES, type Services } from './services.js';
@@ -80,7 +81,13 @@ export class AdminController {
       const c = this.s.pii.open<{ checks: Record<string, { ok: boolean; reason?: string } | null> }>(r.result as never).checks;
       return [r.id, Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v ? (v.ok ? 'PASSED' : v.reason ?? 'FAILED') : 'NOT_PROVIDED']))];
     }));
-    return rows.map((r) => ({ ...r, cacNumber: mask(r.cacNumber), kybChecks: (r.kybRecordId && checks.get(r.kybRecordId)) || null }));
+    // On-chain reputation of each supplier's bound wallet (#262); null when no wallet is bound yet.
+    const wallets = new Map((await this.s.prisma.user.findMany({ where: { id: { in: rows.map((r) => r.userId) } }, select: { id: true, walletAddress: true } })).map((u) => [u.id, u.walletAddress]));
+    const reputations = await supplierReputations(this.s, [...wallets.values()]);
+    return rows.map((r) => {
+      const wallet = wallets.get(r.userId);
+      return { ...r, cacNumber: mask(r.cacNumber), kybChecks: (r.kybRecordId && checks.get(r.kybRecordId)) || null, reputation: (wallet && reputations.get(wallet)) || null };
+    });
   }
 
   /** KYB documents a supplier uploaded (#131), each with a short-lived signed read URL. Admins only. */

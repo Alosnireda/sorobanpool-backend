@@ -45,4 +45,18 @@ Events between the cursor and `oldestLedger` must come from an archive source:
 5. Run the `reconcile` job and confirm there is no escrow mismatch.
 
 Read models are rebuildable from `ChainEvent` at any time (brief 7.3), so a bad projection can be fixed by truncating
-the read-model tables, clearing the corresponding `processedAt` markers, and replaying the full retained range.
+the read-model tables and replaying.
+
+## Event registry check at startup (#261)
+
+Every role compares `src/chain/artifacts/events.json` (vendored from the contracts) with the events the indexer
+decoder knows: those with a projector handler plus those explicitly ignored. On a mismatch it logs one JSON line:
+
+- `{"msg":"event_registry_unknown","events":[...]}`: the contracts declare events the decoder does not know. A new
+  contract version may emit them, and the indexer would stall on the first one (`no projector handler for ...`).
+  Add a handler in `src/indexer/projector.ts` or list the event in `IGNORED_EVENTS`.
+- `{"msg":"event_registry_stale","events":[...]}`: the decoder handles events the artifacts no longer list.
+  Harmless at runtime; remove the handler once the old contract version is gone.
+
+With `EVENT_REGISTRY_STRICT=true` an unknown event refuses startup instead of only warning. Enable it in
+environments where an upgraded contract must never be indexed by a backend that does not understand it.

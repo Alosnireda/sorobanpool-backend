@@ -135,6 +135,14 @@ export const envSchema = z.object({
   POOL_PREVIEW_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(5),
   /** Maximum number of cached public pool previews per API process (#75). */
   POOL_PREVIEW_CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(1000),
+  /** Milliseconds an identical prepare call reuses its pre-flight simulation; 0 disables the cache (#264). */
+  SIM_CACHE_TTL_MS: z.coerce.number().int().min(0).default(3000),
+  /** Ledgers per simulation cache window; a new window always re-simulates (#264). */
+  SIM_CACHE_LEDGER_WINDOW: z.coerce.number().int().positive().default(1),
+  /** Maximum cached pre-flight simulations per API process (#264). */
+  SIM_CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(500),
+  /** Refuse to start when the contract artifacts list an event the decoder does not know (#261). */
+  EVENT_REGISTRY_STRICT: bool.default(false),
   /** Max member share of a pool in basis points, used by the commit pre-check (#78). */
   COMMIT_MAX_MEMBER_SHARE_BP: z.coerce.number().int().min(1).max(10_000).default(5000),
   /** Max listed members per pool, used by the commit pre-check (#78). */

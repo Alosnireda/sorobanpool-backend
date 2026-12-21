@@ -4,7 +4,8 @@ import {
 } from '@stellar/stellar-sdk';
 import { walletAddress, walletSalt } from '../wallets/smart-wallet.js';
 import { assertNetworkPassphraseMatches, type ContractName, contractId, type Deployments } from './deployments.js';
-import { credentialAddress, inspectUserTx } from './inspect.js';
+import { credentialAddress, inspectUserTx, simulationResources, type SimulationResources } from './inspect.js';
+import { SimulationCache } from './sim-cache.js';
 import { extendTtl, instanceAndCodeKeys, needsExtension, ttlStatus } from './ttl.js';
 import { requestHeaders } from '../observability/request-context.js';
 import type { Tracer } from '../observability/tracing.js';
@@ -27,6 +28,27 @@ export interface PreparedTx {
   /** Unsigned authorization entries (base64 XDR) the user must sign with their wallet. */
   authEntries: string[];
   validUntilLedger: number;
+  /** Resources the pre-flight simulation reported (#266). */
+  resources?: SimulationResources;
+  /** Whether the simulation came from the pre-flight cache (#264). */
+  simulationCache?: 'hit' | 'miss' | 'bypass';
+}
+
+export interface PrepareOptions {
+  /** Skip the pre-flight simulation cache and simulate against RPC (debugging, #264). */
+  bypassCache?: boolean;
+}
+
+interface BuiltTx {
+  tx: Transaction;
+  resources: SimulationResources;
+}
+
+/** Cached result of simulating one prepare call: only immutable strings, so a hit cannot be mutated by a caller. */
+interface CachedPrepare {
+  txXdr: string;
+  authEntries: string[];
+  resources: SimulationResources;
 }
 
 export interface TxResult {
@@ -50,7 +72,8 @@ export interface ChainOptions {
   sponsor: Keypair;
   deployments: Deployments;
   tracer?: Tracer;
-  metrics?: Metrics;
+  /** Pre-flight simulation cache for identical prepare calls (#264). Zero TTL disables it. */
+  simCache?: { ttlMs: number; ledgerWindow: number; maxEntries: number };
 }
 
 /**
@@ -61,10 +84,13 @@ export interface ChainOptions {
 export class ChainService {
   readonly server: rpc.Server;
   private readonly lock = new Mutex();
+  private readonly simCache: SimulationCache<CachedPrepare>;
 
   constructor(private readonly o: ChainOptions) {
     assertNetworkPassphraseMatches(o.deployments, o.passphrase);
-    this.server = createFailoverRpcServer(o.rpcUrl, { tracer: o.tracer, metrics: o.metrics });
+    const c = o.simCache ?? { ttlMs: 0, ledgerWindow: 1, maxEntries: 0 };
+    this.simCache = new SimulationCache(c.ttlMs, c.ledgerWindow, c.maxEntries);
+    this.server = instrumentRpcServer(new rpc.Server(o.rpcUrl, { allowHttp: o.rpcUrl.startsWith('http://') }), o.tracer);
   }
 
   /** Verify the live RPC network passphrase matches the deployments file at startup (#273). */
@@ -94,6 +120,10 @@ export class ChainService {
   }
 
   private async build(contract: string, fn: string, args: xdr.ScVal[], auth?: xdr.SorobanAuthorizationEntry[]): Promise<Transaction> {
+    return (await this.buildWithResources(contract, fn, args, auth)).tx;
+  }
+
+  private async buildWithResources(contract: string, fn: string, args: xdr.ScVal[], auth?: xdr.SorobanAuthorizationEntry[]): Promise<BuiltTx> {
     const acct = await this.server.getAccount(this.sponsorAddress);
     const tmp = new TransactionBuilder(new Account(acct.accountId(), acct.sequenceNumber()), {
       fee: BASE_FEE, networkPassphrase: this.o.passphrase,
@@ -112,7 +142,8 @@ export class ChainService {
     // Apply safety margin: bump the total fee to reduce the chance of txINSUFFICIENT_FEE on submission.
     const baseFee = parseInt(assembled.fee, 10);
     const margined = Math.min(Math.ceil(baseFee * (1 + SIM_FEE_MARGIN_PERCENT / 100)), MAX_FEE_STROOPS);
-    return TransactionBuilder.cloneFrom(assembled, { fee: String(margined), networkPassphrase: this.o.passphrase }).build();
+    const bumped = TransactionBuilder.cloneFrom(assembled, { fee: String(margined), networkPassphrase: this.o.passphrase }).build();
+    return { tx: bumped, resources: simulationResources(sim) };
   }
 
   /** Read-only call (simulated, never submitted). */
@@ -132,14 +163,35 @@ export class ChainService {
     return (ret === undefined ? undefined : scValToNative(ret)) as T;
   }
 
-  /** Step 1 for a user action: returns the transaction and the authorisation entries to sign. */
-  async prepareUser(name: ContractName, fn: string, args: xdr.ScVal[]): Promise<PreparedTx> {
-    const tx = await this.build(this.id(name), fn, args);
-    const op = tx.operations[0] as Operation.InvokeHostFunction;
+  /**
+   * Step 1 for a user action: returns the transaction and the authorisation entries to sign. Identical calls
+   * within one ledger window reuse the pre-flight simulation (#264); submitUser always re-simulates, so a cached
+   * transaction never reaches the network unchecked.
+   */
+  async prepareUser(name: ContractName, fn: string, args: xdr.ScVal[], opts: PrepareOptions = {}): Promise<PreparedTx> {
+    const contract = this.id(name);
+    const ledger = await this.latestLedger();
+    const load = async (): Promise<CachedPrepare> => {
+      const { tx, resources } = await this.buildWithResources(contract, fn, args);
+      const op = tx.operations[0] as Operation.InvokeHostFunction;
+      return { txXdr: tx.toXDR(), authEntries: (op.auth ?? []).map((e) => e.toXDR('base64')), resources };
+    };
+    let built: CachedPrepare;
+    let simulationCache: PreparedTx['simulationCache'];
+    if (opts.bypassCache || !this.simCache.enabled) {
+      built = await load();
+      simulationCache = opts.bypassCache ? 'bypass' : undefined;
+    } else {
+      const r = await this.simCache.getOrLoad(this.simCache.key(contract, fn, args, ledger), load);
+      built = r.value;
+      simulationCache = r.hit ? 'hit' : 'miss';
+    }
     return {
-      txXdr: tx.toXDR(),
-      authEntries: (op.auth ?? []).map((e) => e.toXDR('base64')),
-      validUntilLedger: (await this.latestLedger()) + AUTH_VALID_LEDGERS,
+      txXdr: built.txXdr,
+      authEntries: [...built.authEntries],
+      validUntilLedger: ledger + AUTH_VALID_LEDGERS,
+      resources: { ...built.resources },
+      ...(simulationCache ? { simulationCache } : {}),
     };
   }
 

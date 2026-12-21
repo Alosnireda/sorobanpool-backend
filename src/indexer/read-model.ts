@@ -72,8 +72,12 @@ export interface BondRow {
 
 export interface ReputationTierRow {
   subject: string;
+  /** Canonical role name as the registry spells it: Trader, Supplier, Organizer. */
   role: string;
   tier: number;
+  /** Ledger of the last applied rep_upd event (#262). */
+  lastEventLedger: number;
+  updatedAt: Date | null;
 }
 
 /** One credential in a smart wallet's on-chain signer set (#263). `credentialId` is base64url. */

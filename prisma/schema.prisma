@@ -512,10 +512,15 @@ model SponsorUsage {
   @@id([userId, day])
 }
 
+/// On-chain reputation tier per (address, role), projected from `rep.rep_upd` events (#262).
 model ReputationTier {
-  subject String
-  role    String
-  tier    Int    @default(0)
+  subject         String
+  role            String
+  tier            Int       @default(0)
+  /// Ledger of the last applied rep_upd event; older events are ignored so a replay cannot roll the tier back.
+  lastEventLedger Int       @default(0)
+  /// Close time of that ledger.
+  updatedAt       DateTime?
 
   @@id([subject, role])
 }

@@ -118,7 +118,8 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
   const secrets = o.secrets ?? new SecretCache(env.NODE_ENV);
   const sponsor = o.chain ? undefined : Keypair.fromSecret(secrets.get(env.SPONSOR_SECRET_REF));
   const chain =
-    o.chain ?? new ChainService({ rpcUrl: env.RPC_URL, horizonUrl: env.HORIZON_URL, passphrase: env.NETWORK_PASSPHRASE, sponsor: sponsor!, deployments, tracer: o.tracer, metrics: o.metrics });
+    o.chain ?? new ChainService({ rpcUrl: env.RPC_URL, horizonUrl: env.HORIZON_URL, passphrase: env.NETWORK_PASSPHRASE, sponsor: sponsor!, deployments, tracer: o.tracer,
+      simCache: { ttlMs: env.SIM_CACHE_TTL_MS, ledgerWindow: env.SIM_CACHE_LEDGER_WINDOW, maxEntries: env.SIM_CACHE_MAX_ENTRIES } });
   const attestor = o.attestor ?? Keypair.fromSecret(secrets.get(env.ATTESTOR_SECRET_REF));
   const offMainnet = env.NODE_ENV !== 'production' && env.STELLAR_NETWORK !== 'mainnet';
   const fxNames = env.FX_SOURCES.split(',').map((x) => x.trim()).filter(Boolean);

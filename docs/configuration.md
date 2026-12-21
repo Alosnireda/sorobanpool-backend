@@ -101,6 +101,10 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `UPLOAD_BODY_LIMIT` | `16mb` | no | api | Max raw upload body for media and evidence (image/*, video/mp4, application/pdf); larger bodies get a 413. |
 | `POOL_PREVIEW_CACHE_TTL_SECONDS` | `5` | no | api | Seconds a cached public pool preview stays fresh; indexer events evict earlier (#75). |
 | `POOL_PREVIEW_CACHE_MAX_ENTRIES` | `1000` | no | api | Maximum cached public pool previews per API process; least recently used entries are dropped when full (#75). |
+| `SIM_CACHE_TTL_MS` | `3000` | no | api | Milliseconds an identical prepare call (same contract, function, arguments and ledger window) reuses its pre-flight simulation; 0 disables the cache. Send `X-Simulation-Cache: bypass` to skip it (#264). |
+| `SIM_CACHE_LEDGER_WINDOW` | `1` | no | api | Ledgers per pre-flight simulation cache window; a call in a new window always re-simulates (#264). |
+| `SIM_CACHE_MAX_ENTRIES` | `500` | no | api | Maximum cached pre-flight simulations per API process (#264). |
+| `EVENT_REGISTRY_STRICT` | `false` | no | all | Refuse to start when src/chain/artifacts/events.json lists an event the indexer decoder does not know; otherwise log a warning (#261). |
 | `COMMIT_MAX_MEMBER_SHARE_BP` | `5000` | no | api | Member share cap in basis points for the pre-sign commit check; mirrors the contract default (5000 = 50%). |
 | `COMMIT_MAX_MEMBERS_PER_POOL` | `200` | no | api | Listed-member cap for the pre-sign commit check; mirrors the contract default. |
 | `COMMIT_TRADER_TIER_CAPS_STROOPS` | `500000000,5000000000,25000000000` | no | api | Comma-separated stroops caps for trader tiers 0, 1 and 2 in the pre-sign commit check. |

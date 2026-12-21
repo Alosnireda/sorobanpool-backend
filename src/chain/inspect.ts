@@ -1,4 +1,4 @@
-import { Address, Transaction, TransactionBuilder, type xdr } from '@stellar/stellar-sdk';
+import { Address, type rpc, Transaction, TransactionBuilder, type xdr } from '@stellar/stellar-sdk';
 
 export class TxRejected extends Error {
   constructor(public readonly code: string, message: string) {
@@ -77,3 +77,31 @@ export const authEntriesOf = (tx: Transaction): xdr.SorobanAuthorizationEntry[] 
   const op = tx.operations[0];
   return op && op.type === 'invokeHostFunction' ? (op.auth ?? []) : [];
 };
+
+/** Soroban resources a simulation says one call needs (#266), so clients and operators can see how close it is to network limits. */
+export interface SimulationResources {
+  /** CPU instructions. */
+  instructions: number;
+  /** Bytes read from ledger storage. */
+  readBytes: number;
+  /** Bytes written to ledger storage. */
+  writeBytes: number;
+  /** Ledger entries in the read-only and read-write footprint. */
+  readOnlyEntries: number;
+  readWriteEntries: number;
+  /** Minimum resource fee in stroops (decimal string, int64). */
+  minResourceFee: string;
+}
+
+export function simulationResources(sim: rpc.Api.SimulateTransactionSuccessResponse): SimulationResources {
+  const data = sim.transactionData.build();
+  const r = data.resources;
+  return {
+    instructions: Number(r.instructions),
+    readBytes: Number(r.diskReadBytes),
+    writeBytes: Number(r.writeBytes),
+    readOnlyEntries: r.footprint.readOnly.length,
+    readWriteEntries: r.footprint.readWrite.length,
+    minResourceFee: String(sim.minResourceFee),
+  };
+}

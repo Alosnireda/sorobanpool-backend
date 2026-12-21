@@ -24,7 +24,10 @@ export const deployments: Deployments = {
   contracts: Object.fromEntries(CONTRACT_NAMES.map((n) => [n, { id: contractIds[n], wasmHash: '00' }])) as Deployments['contracts'],
 };
 
-export interface Call { kind: 'prepare' | 'submit' | 'server'; contract?: ContractName; fn?: string; args?: unknown[]; signers?: string[]; wallet?: string }
+export interface Call { kind: 'prepare' | 'submit' | 'server'; contract?: ContractName; fn?: string; args?: unknown[]; signers?: string[]; wallet?: string; bypassCache?: boolean }
+
+/** What FakeChain's "simulation" reports for every prepared call. */
+export const FAKE_SIM_RESOURCES = { instructions: 1_234_567, readBytes: 2048, writeBytes: 512, readOnlyEntries: 3, readWriteEntries: 2, minResourceFee: '45678' };
 
 /** Chain double: builds structurally real transactions (so inspection and policy run for real) without a network. */
 export class FakeChain implements ChainPort {
@@ -49,8 +52,8 @@ export class FakeChain implements ChainPort {
     if (fn === 'get_params') return { accept_window_secs: 86400n, delivery_grace_secs: 172800n, confirm_window_secs: 172800n, perishable_confirm_window_secs: 259200n, early_release_weight_bp: 6000, arbitration_sla_secs: 432000n } as T;
     return undefined as T;
   }
-  async prepareUser(name: ContractName, fn: string, args: xdr.ScVal[]) {
-    this.calls.push({ kind: 'prepare', contract: name, fn, args: args.map((a) => scValToNative(a)) });
+  async prepareUser(name: ContractName, fn: string, args: xdr.ScVal[], opts: { bypassCache?: boolean } = {}) {
+    this.calls.push({ kind: 'prepare', contract: name, fn, args: args.map((a) => scValToNative(a)), ...(opts.bypassCache ? { bypassCache: true } : {}) });
     const wallet = scValToNative(args[0]!) as string;
     const hostFn = (new Contract(this.id(name)).call(fn, ...args).body as unknown as { invokeHostFunctionOp: { hostFunction: xdr.HostFunction } }).invokeHostFunctionOp.hostFunction;
     const entry = new xdr.SorobanAuthorizationEntry({
@@ -62,7 +65,10 @@ export class FakeChain implements ChainPort {
     });
     const tx: Transaction = new TransactionBuilder(new Account(this.sponsorAddress, '1'), { fee: '100', networkPassphrase: Networks.TESTNET })
       .addOperation(Operation.invokeHostFunction({ func: hostFn, auth: [entry] })).setTimeout(60).build();
-    return { txXdr: tx.toXDR(), authEntries: [entry.toXDR('base64')], validUntilLedger: 1060 };
+    return {
+      txXdr: tx.toXDR(), authEntries: [entry.toXDR('base64')], validUntilLedger: 1060, resources: { ...FAKE_SIM_RESOURCES },
+      simulationCache: opts.bypassCache ? 'bypass' as const : 'miss' as const,
+    };
   }
   async submitUser(_txXdr: string, _signed: string[], wallet: string) {
     this.calls.push({ kind: 'submit', wallet });

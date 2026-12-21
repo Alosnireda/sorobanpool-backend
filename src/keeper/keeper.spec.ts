@@ -80,7 +80,7 @@ describe('runKeeper', () => {
       actions,
       (a) => errors.push(a.args[0]),
     );
-    expect(r).toEqual({ ok: 1, refused: 1, errored: 1 });
+    expect(r).toEqual({ ok: 1, refused: 1, errored: 1, dryRunSkipped: 0 });
     expect(errors).toEqual([2n]);
   });
 
@@ -90,7 +90,7 @@ describe('runKeeper', () => {
       { invoke: async () => { throw new Error('permanent failure'); } },
       [action],
     );
-    expect(result).toEqual({ ok: 0, refused: 0, errored: 1 });
+    expect(result).toEqual({ ok: 0, refused: 0, errored: 1, dryRunSkipped: 0 });
   });
 
   it('retries transient failures after the backoff', async () => {
@@ -104,7 +104,7 @@ describe('runKeeper', () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(await result).toEqual({ ok: 1, refused: 0, errored: 0 });
+      expect(await result).toEqual({ ok: 1, refused: 0, errored: 0, dryRunSkipped: 0 });
       expect(calls).toBe(2);
     } finally {
       vi.useRealTimers();
@@ -125,7 +125,7 @@ describe('runKeeper', () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(13_000);
-      expect(await result).toEqual({ ok: 0, refused: 0, errored: 1 });
+      expect(await result).toEqual({ ok: 0, refused: 0, errored: 1, dryRunSkipped: 0 });
       expect(calls).toBe(4);
       expect(errors).toEqual([[action, lastError]]);
     } finally {

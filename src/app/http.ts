@@ -91,14 +91,23 @@ export function contractErrorCode(message: string): number | undefined {
 export class ApiExceptionFilter implements ExceptionFilter {
   constructor(@Inject(SERVICES) private readonly s: Services) {}
   catch(e: unknown, host: ArgumentsHost): void {
-    const res = host.switchToHttp().getResponse<{ status(n: number): { json(b: unknown): void; header(name: string, value: string): void } }>();
+    const http = host.switchToHttp();
+    const req = http.getRequest<{ url?: string; originalUrl?: string } | undefined>();
+    const res = http.getResponse<{ status(n: number): { json(b: unknown): void; header(name: string, value: string): void } }>();
     const requestId = currentRequestId();
+    const instance = req?.originalUrl ?? req?.url ?? (requestId ? `urn:request:${requestId}` : 'urn:sorobanpool:error');
     const send = (status: number, body: Record<string, unknown>, headers?: Record<string, string>) => {
+      const errorCode = typeof body.error === 'string' ? body.error.toLowerCase() : 'internal';
+      const problemBody = {
+        type: `https://sorobanpool.app/errors/${errorCode}`,
+        instance,
+        ...body,
+      };
       const statusObj = res.status(status);
       if (headers) {
         Object.entries(headers).forEach(([name, value]) => statusObj.header(name, value));
       }
-      return statusObj.json(body);
+      return statusObj.json(problemBody);
     };
     if (e instanceof AuthError) {
       const status = e.code === 'OTP_RATE_LIMITED' || e.code === 'OTP_COOLDOWN' ? 429 : e.code === 'INVALID_PHONE' ? 400 : 401;

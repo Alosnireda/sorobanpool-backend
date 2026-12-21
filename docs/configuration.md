@@ -42,7 +42,7 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `OTP_HMAC_SECRET` | **required** | **secret** | all | HMAC key for stored OTP codes. At least 32 characters. |
 | `ENCRYPTION_KEY_ID` | **required** | **secret ref** | all | Secret reference for the AES-256-GCM key (base64 of 32 bytes) that seals PII at rest. |
 | `STELLAR_NETWORK` | `testnet` | no | all | local, testnet or mainnet. mainnet also needs MAINNET_ENABLED=true. |
-| `RPC_URL` | **required** | no | all | Soroban RPC endpoint. |
+| `RPC_URL` | **required** | no | all | Comma-separated Soroban RPC endpoints; the first is primary and later endpoints provide failover. |
 | `HORIZON_URL` | **required** | no | all | Horizon endpoint (sponsor balance, account lookups). |
 | `NETWORK_PASSPHRASE` | **required** | no | all | Network passphrase transactions are signed for. |
 | `DEPLOYMENTS_FILE` | `deployments/testnet.json` | no | all | Contract ids and wasm hashes, vendored by scripts/sync-contract-artifacts.sh. |
@@ -54,7 +54,10 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `SMS_API_KEY_REF` | `""` | **secret ref** | reserved | Secret reference for the SMS provider API key. |
 | `WHATSAPP_API_KEY_REF` | `""` | **secret ref** | reserved | Secret reference for the WhatsApp provider API key. |
 | `ANCHOR_DOMAIN` | `""` | no | reserved | SEP anchor domain for Naira rails (mock anchor today; ADR 0005). |
-| `FX_SOURCES` | `""` | no | all | Comma-separated live FX sources (er-api, coingecko). Empty uses FX_STATIC; required in production. |
+| `ANCHOR_WEBHOOK_SECRET_REF` | `""` | **secret ref** | api | Secret reference used to verify HMAC-SHA256 anchor webhook signatures. |
+| `ANCHOR_WEBHOOK_SECRET_PREVIOUS_REF` | `""` | **secret ref** | api | Previous anchor webhook secret reference accepted during rotation. |
+| `WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` | `300` | no | api | Maximum age or clock skew accepted for signed provider callbacks (default 300 seconds). |
+| `FX_SOURCES` | `""` | no | all | Ordered live FX sources (er-api, coingecko); first is primary. If unavailable, a live secondary is checked against the primary’s last-known rate for up to five minutes. Empty uses FX_STATIC; required in production. |
 | `WEBAUTHN_RP_ID` | **required** | no | api | WebAuthn relying-party id (the app domain). |
 | `WEBAUTHN_ORIGIN` | **required** | no | api | Origin passkey assertions must come from. |
 | `PUBLIC_APP_URL` | **required** | no | api | Frontend URL; the only allowed CORS origin. |

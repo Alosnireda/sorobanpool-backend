@@ -297,6 +297,18 @@ export class AdminController {
     });
   }
 
+  /** Append-only state history for one anchor transfer, including transitions made by the expiry worker. */
+  @Roles('ADMIN') @Get('admin/anchor/transfers/:id/transitions')
+  async anchorTransferTransitions(@Param('id') id: string) {
+    const transfer = await this.s.prisma.anchorTransfer.findUnique({ where: { id }, select: { id: true } });
+    if (!transfer) throw new NotFoundException('anchor transfer not found');
+    return this.s.prisma.anchorTransferTransition.findMany({
+      where: { transferId: id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, fromStatus: true, toStatus: true, reason: true, createdAt: true },
+    });
+  }
+
   /**
    * Revokes one role's verification after fraud or an error (#129). Dual control, like suspension: a different ADMIN
    * approves it, which prepares `registry.revoke` for that admin to sign and sets the stored level to 0.

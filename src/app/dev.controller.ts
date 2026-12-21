@@ -1,11 +1,12 @@
 import { BadRequestException, Body, Controller, HttpCode, Inject, Post } from '@nestjs/common';
-import { Asset, Operation, rpc, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Asset, Operation, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { transferJson, type TransferView } from '../anchor/anchor.js';
 import { type AuthedUser, CurrentUser, parse } from './http.js';
 import { walletOf } from './prepare.js';
 import { SERVICES, type Services } from './services.js';
 import { isSmartWallet } from '../wallets/smart-wallet.js';
+import { createFailoverRpcServer } from '../chain/rpc-pool.js';
 
 const FAUCET_STROOPS = 100n * 10_000_000n;
 
@@ -16,13 +17,14 @@ const FAUCET_STROOPS = 100n * 10_000_000n;
  */
 @Controller('dev')
 export class DevController {
-  constructor(@Inject(SERVICES) private readonly s: Services) {}
+  private readonly server: ReturnType<typeof createFailoverRpcServer>;
+
+  constructor(@Inject(SERVICES) private readonly s: Services) {
+    this.server = createFailoverRpcServer(this.s.env.RPC_URL, { metrics: this.s.rpcMetrics });
+  }
 
   private get usdc(): Asset {
     return new Asset('USDC', this.s.deployments.admin);
-  }
-  private get server(): rpc.Server {
-    return new rpc.Server(this.s.env.RPC_URL);
   }
 
   /** Funds the wallet with test XLM and returns an unsigned trustline transaction for the device to sign. */

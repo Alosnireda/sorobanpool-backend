@@ -317,17 +317,43 @@ model Bond {
 }
 
 model AnchorTransfer {
-  id         String   @id
-  userId     String
-  kind       String
+  id          String                      @id
+  userId      String
+  kind        String
+  anchor      String
+  anchorTxId  String
+  amountNgn   Decimal?                    @db.Decimal(38, 2)
+  amountUsdc  Decimal?                    @db.Decimal(38, 7)
+  status      String
+  poolId      BigInt?
+  createdAt   DateTime                    @default(now())
+  updatedAt   DateTime                    @updatedAt
+  transitions AnchorTransferTransition[]
+  webhookEvents AnchorWebhookEvent[]
+}
+
+model AnchorTransferTransition {
+  id         String         @id @default(cuid())
+  transferId String
+  fromStatus String?
+  toStatus   String
+  reason     String
+  createdAt  DateTime       @default(now())
+  transfer   AnchorTransfer @relation(fields: [transferId], references: [id])
+
+  @@index([transferId, createdAt])
+}
+
+model AnchorWebhookEvent {
+  id         String         @id @default(cuid())
   anchor     String
-  anchorTxId String
-  amountNgn  Decimal? @db.Decimal(38, 2)
-  amountUsdc Decimal? @db.Decimal(38, 7)
-  status     String
-  poolId     BigInt?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  eventId    String
+  transferId String
+  createdAt  DateTime       @default(now())
+  transfer   AnchorTransfer @relation(fields: [transferId], references: [id])
+
+  @@unique([anchor, eventId])
+  @@index([transferId, createdAt])
 }
 
 model FxQuote {

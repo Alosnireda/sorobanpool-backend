@@ -31,10 +31,17 @@ export interface TransferView {
   anchor: string;
 }
 
+export interface AnchorWebhookEvent {
+  eventId: string;
+  transferId: string;
+  status: 'COMPLETED';
+}
+
 export interface AnchorProvider {
   readonly name: string;
   startDeposit(userId: string, amountNgn: bigint): Promise<DepositStart>;
   transfer(id: string, userId: string): Promise<TransferView | null>;
+  handleWebhook?(event: AnchorWebhookEvent): Promise<TransferView>;
 }
 
 /** Credits USDC to a wallet. Testnet uses the admin account; mainnet has no implementation on purpose. */
@@ -86,8 +93,14 @@ export class MockAnchor implements AnchorProvider {
     if (amountNgn < MIN_DEPOSIT_NGN || amountNgn > MAX_DEPOSIT_NGN) throw new AnchorError('AMOUNT_OUT_OF_RANGE', `Deposits are between ₦${MIN_DEPOSIT_NGN} and ₦${MAX_DEPOSIT_NGN}`);
     const rate = await this.rate();
     const estimated = ngnToStroops(amountNgn, rate);
-    const row = await this.db.anchorTransfer.create({
-      data: { id: `mock_${this.now().getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}`, userId, kind: 'DEPOSIT', anchor: this.name, anchorTxId: '', amountNgn: amountNgn.toString(), status: 'PENDING' },
+    const row = await this.db.$transaction(async (tx) => {
+      const transfer = await tx.anchorTransfer.create({
+        data: { id: `mock_${this.now().getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}`, userId, kind: 'DEPOSIT', anchor: this.name, anchorTxId: '', amountNgn: amountNgn.toString(), status: 'PENDING' },
+      });
+      await tx.anchorTransferTransition.create({
+        data: { transferId: transfer.id, fromStatus: null, toStatus: 'PENDING', reason: 'deposit.started' },
+      });
+      return transfer;
     });
     return {
       transferId: row.id, anchor: this.name, amountNgn, estimatedUsdcStroops: estimated, ngnPerUsd: rate,
@@ -107,26 +120,104 @@ export class MockAnchor implements AnchorProvider {
   }
 
   /** Simulates the bank confirming the transfer: fixes the final rate, then credits USDC to the user's wallet. Idempotent. */
-  async confirmDeposit(id: string): Promise<TransferView> {
+  async handleWebhook(event: AnchorWebhookEvent): Promise<TransferView> {
+    const previous = await this.db.anchorWebhookEvent.findFirst({ where: { anchor: this.name, eventId: event.eventId } });
+    if (previous) {
+      if (previous.transferId !== event.transferId) throw new AnchorError('BAD_STATE', 'Provider event id was already used for another transfer');
+      const transfer = await this.db.anchorTransfer.findUnique({ where: { id: previous.transferId } });
+      if (!transfer) throw new Error('Anchor webhook event refers to a missing transfer');
+      return (await this.transfer(transfer.id, transfer.userId))!;
+    }
+
+    const transfer = await this.db.anchorTransfer.findUnique({ where: { id: event.transferId } });
+    if (!transfer || transfer.anchor !== this.name) throw new AnchorError('NOT_FOUND', 'Unknown transfer');
+    return this.confirmDeposit(event.transferId, event.eventId);
+  }
+
+  async confirmDeposit(id: string, providerEventId?: string): Promise<TransferView> {
+    const duplicate = providerEventId
+      ? await this.db.anchorWebhookEvent.findFirst({ where: { anchor: this.name, eventId: providerEventId } })
+      : null;
+    if (duplicate) {
+      if (duplicate.transferId !== id) throw new AnchorError('BAD_STATE', 'Provider event id was already used for another transfer');
+      const transfer = await this.db.anchorTransfer.findUnique({ where: { id } });
+      if (!transfer) throw new Error('Anchor webhook event refers to a missing transfer');
+      return (await this.transfer(id, transfer.userId))!;
+    }
     const t = await this.db.anchorTransfer.findUnique({ where: { id } });
     if (!t) throw new AnchorError('NOT_FOUND', 'Unknown transfer');
-    if (t.status === 'COMPLETED') return (await this.transfer(id, t.userId))!;
+    if (t.anchor !== this.name) throw new AnchorError('BAD_STATE', 'Transfer belongs to another anchor');
+    if (t.status === 'COMPLETED') {
+      if (providerEventId) await this.recordWebhookEvent(id, providerEventId);
+      return (await this.transfer(id, t.userId))!;
+    }
     if (t.status !== 'PENDING') throw new AnchorError('BAD_STATE', `Transfer is ${t.status}`);
     const user = await this.db.user.findUniqueOrThrow({ where: { id: t.userId } });
     if (!user.walletAddress) throw new AnchorError('BAD_STATE', 'The user has no wallet to credit');
     const ngn = BigInt(t.amountNgn!.toString().split('.')[0]!);
     const usdc = ngnToStroops(ngn, await this.rate()); // final rate: at payment, not at quote
     // Claim the transition first so a retry or a duplicate callback can never pay twice.
-    const claimed = await this.db.anchorTransfer.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'COMPLETED', amountUsdc: (Number(usdc) / 1e7).toFixed(7), anchorTxId: `mock-bank-${id}` } });
-    if (claimed.count === 1) {
+    let claimed: number;
+    try {
+      claimed = await this.db.$transaction(async (tx) => {
+        const result = await tx.anchorTransfer.updateMany({
+          where: { id, status: 'PENDING' },
+          data: {
+            status: 'COMPLETED',
+            amountUsdc: (Number(usdc) / 1e7).toFixed(7),
+            anchorTxId: providerEventId ? '' : `mock-bank-${id}`,
+          },
+        });
+        if (result.count === 1) {
+          await tx.anchorTransferTransition.create({
+            data: { transferId: id, fromStatus: 'PENDING', toStatus: 'COMPLETED', reason: 'deposit.confirmed' },
+          });
+          if (providerEventId) {
+            await tx.anchorWebhookEvent.create({ data: { anchor: this.name, eventId: providerEventId, transferId: id } });
+          }
+        }
+        return result.count;
+      });
+    } catch (error) {
+      if (!providerEventId || !(typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002')) throw error;
+      const replay = await this.db.anchorWebhookEvent.findFirst({ where: { anchor: this.name, eventId: providerEventId } });
+      if (replay?.transferId !== id) throw new AnchorError('BAD_STATE', 'Provider event id was already used for another transfer');
+      return (await this.transfer(id, t.userId))!;
+    }
+    if (claimed === 0) {
+      const current = await this.db.anchorTransfer.findUnique({ where: { id } });
+      if (current?.status === 'COMPLETED') {
+        if (providerEventId) await this.recordWebhookEvent(id, providerEventId);
+        return (await this.transfer(id, t.userId))!;
+      }
+      throw new AnchorError('BAD_STATE', `Transfer is ${current?.status ?? 'missing'}`);
+    }
+    if (claimed === 1) {
       try {
         await this.payout.pay(user.walletAddress, usdc);
-      } catch (e) {
-        await this.db.anchorTransfer.update({ where: { id }, data: { status: 'FAILED' } });
-        throw e;
+      } catch (error) {
+        await this.db.$transaction(async (tx) => {
+          const result = await tx.anchorTransfer.updateMany({ where: { id, status: 'COMPLETED' }, data: { status: 'FAILED' } });
+          if (result.count === 1) {
+            await tx.anchorTransferTransition.create({
+              data: { transferId: id, fromStatus: 'COMPLETED', toStatus: 'FAILED', reason: 'payout.failed' },
+            });
+          }
+        });
+        throw error;
       }
     }
     return (await this.transfer(id, t.userId))!;
+  }
+
+  private async recordWebhookEvent(transferId: string, eventId: string): Promise<void> {
+    try {
+      await this.db.anchorWebhookEvent.create({ data: { anchor: this.name, eventId, transferId } });
+    } catch (error) {
+      if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002')) throw error;
+      const previous = await this.db.anchorWebhookEvent.findFirst({ where: { anchor: this.name, eventId } });
+      if (previous?.transferId !== transferId) throw new AnchorError('BAD_STATE', 'Provider event id was already used for another transfer');
+    }
   }
 }
 

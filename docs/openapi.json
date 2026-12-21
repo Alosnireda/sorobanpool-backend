@@ -571,6 +571,43 @@
         }
       }
     },
+    "/v1/admin/anchor/transfers/{id}/transitions": {
+      "get": {
+        "operationId": "AdminController.anchorTransferTransitions",
+        "tags": [
+          "Admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-roles": [
+          "ADMIN"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
     "/v1/admin/audit": {
       "get": {
         "operationId": "AdminController.auditLog",
@@ -1246,6 +1283,26 @@
             "bearerAuth": []
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/anchor/webhook": {
+      "post": {
+        "operationId": "AnchorController.webhook",
+        "tags": [
+          "Anchor"
+        ],
+        "security": [],
         "responses": {
           "200": {
             "description": "Success"

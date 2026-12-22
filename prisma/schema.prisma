@@ -167,6 +167,7 @@ model VerificationRecord {
   createdAt   DateTime @default(now())
 
   @@index([userId])
+  @@index([kybStatus, businessName])
 }
 
 model Offer {
@@ -274,6 +275,8 @@ model Pool {
   @@index([state, category, id])
   @@index([state, deliveryState, deliveryLga, id])
   @@index([state, cluster, id])
+  @@index([state, supplierAddress, id])
+  @@index([state, totalUnits, id])
   @@index([endedAt, state])
   @@index([deliveredAt, state])
   @@index([escrowBalance])
@@ -292,6 +295,17 @@ model PoolActivity {
   aggregate  Boolean  @default(false)
 
   @@index([poolId, seq])
+  @@index([poolId, ledger, seq])
+}
+
+/// Maps archived or merged pool share slugs to their replacement slug (#253).
+model PoolSlugRedirect {
+  oldSlug   String   @id
+  newSlug   String
+  reason    String   @default("ARCHIVED")
+  createdAt DateTime @default(now())
+
+  @@index([newSlug])
 }
 
 model Commitment {

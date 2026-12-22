@@ -26,7 +26,10 @@ export const poolPrepareBody = z.object({
 export const commitBody = z.object({ units: z.number().int().positive(), method: z.enum(['USDC', 'NGN']).default('USDC') });
 export const poolListQuery = z.object({
   state: z.string().max(30).optional(), category: z.string().max(60).optional(), deliveryState: z.string().max(60).optional(),
-  lga: z.string().max(60).optional(), cluster: z.string().max(30).optional(), cursor: z.string().regex(/^\d+$/).optional(),
+  lga: z.string().max(60).optional(), cluster: z.string().max(30).optional(),
+  supplier: z.string().trim().min(1).max(100).optional(),
+  sort: z.enum(['newest', 'ending_soonest', 'progress']).default('newest'),
+  cursor: z.string().regex(/^\d+$/).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20), mine: z.enum(['true', 'false']).default('false'),
 });
 export const poolActivityQuery = z.object({
@@ -35,6 +38,19 @@ export const poolActivityQuery = z.object({
 });
 
 const PUBLIC_POOL_STATES = ['Open'];
+const MAX_SLUG_REDIRECT_HOPS = 10;
+const STATE_TRANSITION_TYPES = [
+  'pool_created',
+  'pool_filled',
+  'pool_accepted',
+  'pool_rejected',
+  'pool_dispatched',
+  'pool_delivered',
+  'pool_settled',
+  'pool_failed',
+  'pool_cancelled',
+  'pool_closed',
+];
 type PreviewView = Record<string, unknown>;
 
 @Controller()
@@ -145,12 +161,18 @@ export class PoolsController {
     return { ...view, myCommitment: mine ? { units: mine.units, paid: mine.paid.toString(), pickedUp: mine.pickedUp } : null };
   }
 
-  /** Public preview used by WhatsApp links. */
+  /** Public preview used by WhatsApp links, with chained slug redirect support (#253). */
   @Public() @Get('p/:slug') @Header('Cache-Control', CACHE_CONTROL.livePreview)
-  async preview(@Param('slug') slug: string): Promise<PreviewView> {
+  async preview(@Param('slug') slug: string, @Res({ passthrough: true }) res: Response): Promise<PreviewView> {
     const current = await this.s.prisma.pool.findUnique({ where: { shareSlug: slug }, select: { id: true, lastEventLedger: true } });
     if (!current) {
       this.s.previewCache.evictSlug(slug);
+      const resolvedSlug = await this.resolveSlugRedirect(slug);
+      if (resolvedSlug) {
+        const location = `/p/${resolvedSlug}`;
+        res.status(301).setHeader('Location', location);
+        return { redirect: location, slug: resolvedSlug };
+      }
       throw new NotFoundException('pool not found');
     }
     const hit = this.s.previewCache.get(slug);
@@ -158,6 +180,19 @@ export class PoolsController {
     const { pool, view } = await this.poolView(current.id);
     this.s.previewCache.set(slug, view, pool.id, pool.lastEventLedger);
     return view;
+  }
+
+  private async resolveSlugRedirect(startSlug: string): Promise<string | null> {
+    let cursor = startSlug;
+    const visited = new Set<string>([startSlug]);
+    for (let hop = 0; hop < MAX_SLUG_REDIRECT_HOPS; hop++) {
+      const redirect = await this.s.prisma.poolSlugRedirect.findUnique({ where: { oldSlug: cursor }, select: { newSlug: true } });
+      if (!redirect) return cursor === startSlug ? null : cursor;
+      if (visited.has(redirect.newSlug)) return null;
+      visited.add(redirect.newSlug);
+      cursor = redirect.newSlug;
+    }
+    return null;
   }
 
   @Public() @Get('pools')
@@ -172,13 +207,28 @@ export class PoolsController {
     if (q.deliveryState) conditions.push({ deliveryState: q.deliveryState });
     if (q.lga) conditions.push({ deliveryLga: q.lga });
     if (q.cluster) conditions.push({ cluster: q.cluster });
+    if (q.supplier) {
+      const suppliers = await this.s.prisma.supplierProfile.findMany({
+        where: { kybStatus: 'VERIFIED', businessName: { contains: q.supplier, mode: 'insensitive' } },
+        select: { user: { select: { walletAddress: true } } },
+      });
+      const wallets = suppliers.map((s) => s.user.walletAddress).filter((w): w is string => !!w);
+      if (wallets.length === 0) return [];
+      conditions.push({ supplierAddress: { in: wallets } });
+    }
     if (q.mine === 'true') {
       if (!wallet) return [];
       const joined = (await this.s.prisma.commitment.findMany({ where: { memberAddress: wallet, units: { gt: 0 } }, select: { poolId: true } })).map((c) => c.poolId);
       conditions.push({ OR: [{ organizerAddress: wallet }, { supplierAddress: wallet }, { id: { in: joined } }] });
     }
+    const orderBy: Prisma.PoolOrderByWithRelationInput[] =
+      q.sort === 'ending_soonest'
+        ? [{ fillDeadline: 'asc' }, { id: 'asc' }]
+        : q.sort === 'progress'
+          ? [{ totalUnits: 'desc' }, { id: 'desc' }]
+          : [{ id: 'desc' }];
     const rows = await this.s.prisma.pool.findMany({
-      where: { AND: conditions }, orderBy: { id: 'desc' }, take: q.limit + 1,
+      where: { AND: conditions }, orderBy, take: q.limit + 1,
       ...(q.cursor ? { cursor: { id: BigInt(q.cursor) }, skip: 1 } : {}),
     });
     const page = rows.slice(0, q.limit);
@@ -224,6 +274,29 @@ export class PoolsController {
         tier: r.tier ?? undefined, ledger: r.ledger, occurredAt: r.occurredAt, aggregate: r.aggregate,
       })),
       nextCursor,
+    };
+  }
+
+  /** Ordered pool state transitions with ledger and timestamp, briefly cached (#250). */
+  @Public() @Get('pools/:id/history') @Header('Cache-Control', CACHE_CONTROL.livePreview)
+  async history(@Param('id') id: string) {
+    if (!/^\d{1,18}$/.test(id)) throw new BadRequestException('invalid pool id');
+    const poolId = BigInt(id);
+    const pool = await this.s.prisma.pool.findUnique({ where: { id: poolId }, select: { id: true } });
+    if (!pool) throw new NotFoundException('pool not found');
+    const rows = await this.s.prisma.poolActivity.findMany({
+      where: { poolId, type: { in: STATE_TRANSITION_TYPES } },
+      orderBy: [{ ledger: 'asc' }, { seq: 'asc' }],
+      select: { seq: true, type: true, ledger: true, occurredAt: true },
+    });
+    return {
+      poolId: poolId.toString(),
+      transitions: rows.map((r) => ({
+        seq: r.seq,
+        type: r.type,
+        ledger: r.ledger,
+        timestamp: r.occurredAt.toISOString(),
+      })),
     };
   }
 
